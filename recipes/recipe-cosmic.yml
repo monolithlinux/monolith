@@ -36,10 +36,12 @@ modules:
         test ! -e /usr/bin/chsh
         test ! -e /usr/bin/lchsh
 
-  # After the last package change: OpenCL has to run and Monolith News has to
-  # open its window. See the scripts.
+  # After the last package change: the image's one kernel has to be Fedora's,
+  # OpenCL has to run and Monolith News has to open its window. See the
+  # scripts.
   - type: script
     scripts:
+      - check-kernel.sh
       - check-opencl.py
       - check-monolith-news.py
 

@@ -19,6 +19,9 @@ MONOLITH_OS_RELEASE="${MONOLITH_OS_RELEASE:-/usr/lib/os-release}"
 MONOLITH_REGISTRY="${MONOLITH_REGISTRY:-https://ghcr.io}"
 MONOLITH_GITHUB_API="${MONOLITH_GITHUB_API:-https://api.github.com}"
 MONOLITH_MOK_KEY="${MONOLITH_MOK_KEY:-/etc/pki/akmods/certs/akmods-monolith.der}"
+# What MokManager asks for before it enrolls a key. It only proves that
+# someone is at the keyboard, so it's no secret.
+MONOLITH_MOK_PASSWORD=monolith
 # ostree keeps this file while a downloaded update waits for the next restart.
 MONOLITH_STAGED="${MONOLITH_STAGED:-/run/ostree/staged-deployment}"
 # monolith update touches this after a full run, for the login reminder.
@@ -530,4 +533,45 @@ has_nvidia_gpu() {
         [[ $class == 0x03* ]] && return 0
     done
     return 1
+}
+
+# edition_key EDITION: the key Secure Boot has to trust before that edition
+# can start, as a DER file. The NVIDIA editions' kernel and driver are signed
+# with Monolith's own key. The other editions run Fedora's kernel, which
+# Secure Boot trusts as it is, so nothing is printed for them.
+edition_key() {
+    case "$1" in
+        *-nvidia) printf '%s\n' "$MONOLITH_MOK_KEY" ;;
+    esac
+}
+
+# secure_boot: on, off, or none when this computer doesn't have it.
+secure_boot() {
+    case "$(mokutil --sb-state 2>&1 || true)" in
+        *"SecureBoot enabled"*) echo on ;;
+        *"SecureBoot disabled"*) echo off ;;
+        *) echo none ;;
+    esac
+}
+
+# key_state FILE: enrolled, pending (it waits for the MokManager screen at the
+# next restart), missing or unknown.
+key_state() {
+    case "$(mokutil --test-key "$1" 2>&1 || true)" in
+        *"is already enrolled"*) echo enrolled ;;
+        *"enrollment request"*) echo pending ;;
+        *"is not enrolled"*) echo missing ;;
+        *) echo unknown ;;
+    esac
+}
+
+# enroll_key FILE: ask the firmware to trust FILE. Nothing is trusted yet: at
+# the next restart MokManager asks for the password before it enrolls the key.
+enroll_key() {
+    if [[ ! -f $1 ]]; then
+        printf 'The Secure Boot key is missing: %s\n' "$1" >&2
+        return 1
+    fi
+    sudo mokutil --timeout -1 || return 1
+    printf '%s\n%s\n' "$MONOLITH_MOK_PASSWORD" "$MONOLITH_MOK_PASSWORD" | sudo mokutil --import "$1"
 }

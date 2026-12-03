@@ -60,6 +60,8 @@ jobs:
           node tests/monolith-update-polkit.js
       - name: Test edition selection
         run: bash tests/pick-editions.sh
+      - name: Test the kernel check
+        run: bash tests/check-kernel.sh
       - name: Test the Plasma version check
         run: python3 tests/plasma-versions.py
       - name: Test COSMIC Terminal's defaults

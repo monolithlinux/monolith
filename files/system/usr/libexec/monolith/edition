@@ -85,11 +85,33 @@ if [[ $name == *-nvidia ]] && ! has_nvidia_gpu; then
 elif [[ $name != *-nvidia ]] && has_nvidia_gpu; then
     printf "Your NVIDIA card will run on Nouveau/NVK instead of NVIDIA's driver.\n\n"
 fi
+# With Secure Boot on, the firmware refuses a kernel signed with a key it
+# doesn't know, and the NVIDIA editions' kernel is signed with Monolith's own.
+# So that key is on its way in before the switch.
+key="$(edition_key "$name")"
+enroll=no
+if [[ -n $key && $(secure_boot) == on ]]; then
+    case "$(key_state "$key")" in
+        enrolled|pending) ;;
+        *) enroll=yes ;;
+    esac
+fi
 printf 'This switches you to the newest build of %s.\n' "$(describe "$name")"
 if [[ ${NEXT_TAG:-$IMAGE_TAG} != latest ]]; then
     printf 'System updates come back on, since you leave the older build you went back to.\n'
 fi
 printf 'Your apps, files and settings stay.\n\n'
+if [[ $enroll == yes ]]; then
+    printf "Secure Boot is on, and this edition's kernel is signed with Monolith's own key,\n"
+    printf "which your computer doesn't trust yet. Switching asks for that as well.\n\n"
+fi
 ask "Switch to the $name edition?" || { echo "Nothing changed."; exit 0; }
+if [[ $enroll == yes ]]; then
+    enroll_key "$key" || die "Couldn't ask your computer to trust the key, so nothing was switched."
+fi
 rebase_to "$name" latest
 printf '\nDone. Restart to start the %s edition.\n' "$name"
+if [[ $enroll == yes ]]; then
+    printf 'A blue MokManager screen comes first (QWERTY input): choose Enroll MOK, then\n'
+    printf 'Continue, and type the password %s.\n' "$MONOLITH_MOK_PASSWORD"
+fi

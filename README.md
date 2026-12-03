@@ -1,7 +1,7 @@
 <div align="center">
   <img src="files/system/usr/share/plymouth/themes/spinner/watermark.png#gh-dark-mode-only" alt="Monolith" width="200"/>
 
-  <p>KDE Plasma on Fedora Atomic, with the CachyOS kernel and a dashboard for the apps Fedora doesn't ship.</p>
+  <p>KDE Plasma on Fedora Atomic, with a dashboard for the apps Fedora doesn't ship.</p>
 
   [![Build](https://github.com/monolithlinux/monolith/actions/workflows/build.yml/badge.svg)](https://github.com/monolithlinux/monolith/actions/workflows/build.yml)
 </div>
@@ -12,7 +12,6 @@ you can boot the previous version from the boot menu.
 
 On top of Kinoite you get:
 
-- the CachyOS kernel, signed with Monolith's own key so Secure Boot keeps working
 - Ghostty with Fish as the terminal, with hundreds of themes ready to go
 - `monolith`, a small dashboard that installs and updates the apps Fedora doesn't
   ship, like the Epic Games Launcher, WowUp-CF, r2modman, Prism Launcher,
@@ -31,6 +30,9 @@ On top of Kinoite you get:
 | KDE NVIDIA | `kde-nvidia` | an NVIDIA card from the GTX 16 or RTX 20 series onward, for NVIDIA's open driver built for the CachyOS kernel |
 | COSMIC | `cosmic` | the same graphics as for KDE, and want the COSMIC desktop instead of Plasma |
 | COSMIC NVIDIA | `cosmic-nvidia` | the same cards as for KDE NVIDIA, and want the COSMIC desktop instead of Plasma |
+
+KDE and COSMIC run Fedora's own kernel. The two NVIDIA editions run the CachyOS
+kernel, which is signed with Monolith's own key, like the driver.
 
 The COSMIC editions are built on Fedora COSMIC Atomic, and a few things on them
 work differently. [The COSMIC editions](docs/desktop.md#the-cosmic-editions)
@@ -75,9 +77,10 @@ your account is missing and rebuilds the font cache.
 monolith adopt
 ```
 
-**Turn on Secure Boot support.** Monolith signs its kernel and NVIDIA modules with
-its own key, which your computer needs to trust once. Skip this if Secure Boot is
-off.
+**Turn on Secure Boot support.** Only the NVIDIA editions need this. Their kernel
+and NVIDIA driver are signed with Monolith's own key, which your computer needs to
+trust once. Skip it on KDE and COSMIC, which run Fedora's kernel, or if Secure
+Boot is off.
 
 ```bash
 monolith enroll-secure-boot-key

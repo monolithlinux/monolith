@@ -141,26 +141,23 @@ else
     row note "Auto updates" "off" "" "monolith toggle-updates enable"
 fi
 
-# Secure Boot and Monolith's key, which signs the kernel and NVIDIA driver.
-sb="$(mokutil --sb-state 2>&1 || true)"
-key="$(mokutil --test-key "$MONOLITH_MOK_KEY" 2>&1 || true)"
-case "$key" in
-    *"is already enrolled"*) key=enrolled ;;
-    *"enrollment request"*) key=pending ;;
-    *"is not enrolled"*) key=missing ;;
-    *) key=unknown ;;
-esac
-enroll="Restart, choose Enroll MOK, and type the password monolith."
-case "$sb" in
-    *"SecureBoot enabled"*)
+# Secure Boot, and Monolith's key where this edition's kernel and NVIDIA
+# driver are signed with it. The editions on Fedora's kernel need no key.
+key_file="$(edition_key "${IMAGE_EDITION-}")"
+key=none
+[[ -z $key_file ]] || key="$(key_state "$key_file")"
+enroll="Restart, choose Enroll MOK, and type the password $MONOLITH_MOK_PASSWORD."
+case "$(secure_boot)" in
+    on)
         if [[ $key == pending ]]; then
             row warn "Secure Boot" "on; Monolith's key waits to be enrolled" "$enroll" ""
         else
             row ok "Secure Boot" "on"
         fi
         ;;
-    *"SecureBoot disabled"*)
+    off)
         case "$key" in
+            none) row note "Secure Boot" "off" ;;
             enrolled) row note "Secure Boot" "off; Monolith's key is enrolled, so you can turn it on" ;;
             pending) row warn "Secure Boot" "off; Monolith's key waits to be enrolled" "$enroll" "" ;;
             *) row note "Secure Boot" "off" "Before you turn it on:" "monolith enroll-secure-boot-key" ;;

@@ -8,6 +8,8 @@ image-version: 45
 modules:
   - from-file: common.yml
 
+  - from-file: kernel-cachyos.yml
+
   - from-file: kde.yml
 
   - from-file: nvidia.yml

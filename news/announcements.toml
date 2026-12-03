@@ -28,6 +28,35 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-02-fedora-kernel"
+date = 2026-12-02
+title = "KDE and COSMIC now run Fedora's kernel"
+category = "System"
+body = """
+The KDE and COSMIC editions now run Fedora's own kernel in place of the CachyOS
+kernel. It comes with your next update and restart, and there's nothing to set
+up. The NVIDIA editions stay on the CachyOS kernel for now.
+
+The reason is anti-cheat. Easy Anti-Cheat's new Linux support, which Fortnite
+uses, only accepts a kernel signed with a key Epic knows. Fedora's is one of
+them and Monolith's own isn't. The kernel is the first step: those games also
+want Secure Boot, a TPM and a few settings that Monolith doesn't set up for you
+yet.
+
+With Secure Boot on, these two editions no longer need Monolith's key. If your
+disk unlocks by itself with the TPM, it may ask for its password again after
+the update. Type it, then run `monolith setup-luks-tpm-unlock` once more.
+
+One thing is gone for now: variable refresh rate over HDMI 2.1 on AMD cards,
+which mostly matters on TVs. CachyOS carried it early. It's part of Linux 7.4,
+which Fedora hasn't shipped yet.
+"""
+note = "Still on the old kernel? Update Monolith and restart."
+links = [
+  { label = "Epic on Fortnite for Linux", url = "https://onlineservices.epicgames.com/news/eac-linux-v2-brings-fortnite-to-linux-in-beta" },
+]
+
+[[announcements]]
 id = "2026-11-22-epic-games-launcher-back"
 date = 2026-11-22
 title = "The Epic Games Launcher is back in Monolith Software"

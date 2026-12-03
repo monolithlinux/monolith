@@ -1,0 +1,54 @@
+#!/usr/bin/bash
+# monolith enroll-secure-boot-key: ask this computer to trust Monolith's own
+# key, which signs the kernel and the NVIDIA driver of the NVIDIA editions.
+# The other editions run Fedora's kernel, which Secure Boot trusts as it is.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/common.sh"
+
+case "${1-}" in
+    -h|--help)
+        cat <<EOF
+Usage: monolith enroll-secure-boot-key
+
+Lets Secure Boot trust Monolith's own key, which signs the kernel and the
+NVIDIA driver of the NVIDIA editions. At the next restart a blue MokManager
+screen asks you to confirm: choose Enroll MOK, then Continue, and type the
+password $MONOLITH_MOK_PASSWORD.
+
+The KDE and COSMIC editions run Fedora's kernel, which Secure Boot trusts as
+it is, so they have nothing to enroll.
+EOF
+        exit 0
+        ;;
+    "") ;;
+    *) die "monolith enroll-secure-boot-key doesn't take arguments." ;;
+esac
+
+# An image that isn't Monolith's gets the key as before: there's no telling
+# which kernel it runs.
+edition=""
+if load_image_info; then
+    edition="$IMAGE_EDITION"
+fi
+if [[ -n $edition && -z $(edition_key "$edition") ]]; then
+    label="${MONOLITH_EDITION_LABELS[$edition]-$edition}"
+    printf "The %s edition runs Fedora's kernel, which Secure Boot trusts as it is, so\nthere's no key to enroll. Nothing changed.\n\n" "$label"
+    printf "Monolith's own key is for the NVIDIA editions, and 'monolith edition' asks for\nit when you switch to one.\n"
+    exit 0
+fi
+
+case "$(key_state "$MONOLITH_MOK_KEY")" in
+    enrolled)
+        echo "Monolith's key is already enrolled on this computer."
+        exit 0
+        ;;
+    pending)
+        echo "Monolith's key already waits to be enrolled."
+        printf 'Restart, choose Enroll MOK, then Continue, and type the password %s.\n' "$MONOLITH_MOK_PASSWORD"
+        exit 0
+        ;;
+esac
+enroll_key "$MONOLITH_MOK_KEY" || die "Couldn't ask your computer to trust the key."
+printf '\nAt the next restart a blue MokManager screen comes first (QWERTY input).\n'
+printf 'Choose Enroll MOK, then Continue, and type the password %s.\n' "$MONOLITH_MOK_PASSWORD"

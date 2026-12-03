@@ -1,0 +1,63 @@
+---
+# yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
+# The CachyOS kernel, for the NVIDIA editions only: nvidia.yml builds NVIDIA's
+# module against it, and both are signed with Monolith's own key. The KDE and
+# COSMIC editions keep the kernel Fedora's base image comes with.
+modules:
+  - type: script
+    snippets:
+      - |
+        # Install a versionlocked CachyOS kernel from a transient COPR URL
+        # without shipping a repository file.
+        set -euxo pipefail
+
+        kernel_repo="https://download.copr.fedorainfracloud.org/results/bieszczaders/kernel-cachyos/fedora-\$releasever-\$basearch/"
+
+        # Suppress kernel-install hooks during the bootc transaction; the recipe's
+        # initramfs module runs after depmod and any NVIDIA module build.
+        pushd /usr/lib/kernel/install.d
+        mv 05-rpmostree.install 05-rpmostree.install.bak
+        mv 50-dracut.install 50-dracut.install.bak
+        printf '%s\n' '#!/bin/sh' 'exit 0' > 05-rpmostree.install
+        printf '%s\n' '#!/bin/sh' 'exit 0' > 50-dracut.install
+        chmod +x 05-rpmostree.install 50-dracut.install
+        popd
+
+        for pkg in kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra; do
+          rpm --erase "$pkg" --nodeps || true
+        done
+        rm -rf /usr/lib/modules
+
+        dnf5 -y install --nogpgcheck \
+          --repofrompath "cachyos-kernel,$kernel_repo" \
+          kernel-cachyos kernel-cachyos-core kernel-cachyos-modules kernel-cachyos-devel-matched
+
+        pushd /usr/lib/kernel/install.d
+        mv -f 05-rpmostree.install.bak 05-rpmostree.install
+        mv -f 50-dracut.install.bak 50-dracut.install
+        popd
+
+        # Generate module metadata before later layers and initramfs creation.
+        depmod -a "$(ls /usr/lib/modules)"
+
+        # Modules are baked at build time; no persistent SELinux boolean is needed.
+
+        # Prevent runtime transactions from replacing the kernel.
+        dnf5 versionlock add \
+          kernel-cachyos \
+          kernel-cachyos-core \
+          kernel-cachyos-modules \
+          kernel-cachyos-devel-matched
+
+  # Sign the CachyOS kernel with the build-only MOK key used by NVIDIA too.
+  - type: script
+    env:
+      PUBLIC_KEY_DER_PATH: /etc/pki/akmods/certs/akmods-monolith.der
+    secrets:
+      - type: file
+        source: ./MOK.priv
+        mount:
+          type: file
+          destination: /tmp/certs/private_key.priv
+    scripts:
+      - sign-kernel.sh

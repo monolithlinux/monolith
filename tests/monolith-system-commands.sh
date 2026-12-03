@@ -84,11 +84,19 @@ case "\$1" in
         ;;
 esac
 EOF
-cat >"$bin/mokutil" <<'EOF'
+# mokutil answers from SB_STATE and KEY_STATE, and writes down what it was
+# asked to change: the timeout, and a key to enroll with the password it read.
+cat >"$bin/mokutil" <<EOF
 #!/usr/bin/env bash
-case "$1" in
-    --sb-state) printf '%s\n' "${SB_STATE-SecureBoot enabled}" ;;
-    --test-key) printf '%s %s\n' "$2" "${KEY_STATE-is already enrolled}" ;;
+case "\$1" in
+    --sb-state) printf '%s\n' "\${SB_STATE-SecureBoot enabled}" ;;
+    --test-key) printf '%s %s\n' "\$2" "\${KEY_STATE-is already enrolled}" ;;
+    --timeout) printf 'timeout %s\n' "\$2" >>"$log/mokutil" ;;
+    --import)
+        [ -z "\${IMPORT_FAILS-}" ] || { echo 'Failed to enroll new keys' >&2; exit 1; }
+        mapfile -t typed
+        printf 'import %s %s\n' "\$2" "\${typed[*]}" >>"$log/mokutil"
+        ;;
 esac
 EOF
 # systemctl restarts scx_loader the way the real one starts: it reads the first
@@ -186,6 +194,7 @@ export PATH="$bin:$PATH" NO_COLOR=1 MONOLITH_SYSFS="$sys" MONOLITH_ETC="$etc" MO
     MONOLITH_OS_RELEASE="$test_root/os-release" MONOLITH_MOK_KEY="$test_root/monolith.der" \
     XDG_STATE_HOME="$test_root/state"
 unset MONOLITH_YES DISPLAY WAYLAND_DISPLAY
+: >"$MONOLITH_MOK_KEY"
 
 # reset: a healthy kde-nvidia computer with an RTX card, NVIDIA's driver,
 # Secure Boot on, a full update yesterday and no sched-ext scheduler.
@@ -200,7 +209,7 @@ reset() {
     echo 615.78.08 >"$sys/module/nvidia/version"
     touch -d '1 day ago' "$XDG_STATE_HOME/monolith/update-reminder/last-update"
     deployments signed kde-nvidia latest 44.20261029.0
-    unset SB_STATE KEY_STATE UPDATES_OFF SCHEDULER_FAILS OFFLINE LOADER_SCHEDULER LOADER_MODE
+    unset SB_STATE KEY_STATE IMPORT_FAILS UPDATES_OFF SCHEDULER_FAILS OFFLINE LOADER_SCHEDULER LOADER_MODE
 }
 no_nvidia() { rm -rf "$sys/bus/pci/devices/0000:01:00.0" "$sys/module/nvidia"; }
 
@@ -247,8 +256,13 @@ rebased() { [ "$(cat "$log/rpm-ostree" 2>/dev/null)" = "rebase ostree-image-sign
 cancelled() { [ "$(cat "$log/rpm-ostree" 2>/dev/null)" = "cleanup -p" ] ||
     fail "expected cleanup -p, got: $(cat "$log/rpm-ostree" 2>/dev/null)"; }
 not_rebased() { [ ! -e "$log/rpm-ostree" ] || fail "rpm-ostree changed something: $(cat "$log/rpm-ostree")"; }
+# enrolls and no_key_asked: the firmware was asked to trust Monolith's key,
+# with the password typed twice, or mokutil was asked to change nothing.
+enrolls() { [ "$(cat "$log/mokutil" 2>/dev/null)" = "timeout -1"$'\n'"import $MONOLITH_MOK_KEY monolith monolith" ] ||
+    fail "expected the key to be enrolled, got: $(cat "$log/mokutil" 2>/dev/null)"; }
+no_key_asked() { [ ! -e "$log/mokutil" ] || fail "mokutil was asked: $(cat "$log/mokutil")"; }
 
-for script in status scheduler rollback edition report-bug; do
+for script in status scheduler rollback edition report-bug enroll-secure-boot-key; do
     run "$script" --help | grep -q "^Usage: monolith $script" || fail "$script --help"
 done
 
@@ -402,6 +416,59 @@ has "$out" "off; Monolith's key is enrolled, so you can turn it on"
 out="$(KEY_STATE='is already in the enrollment request' run status)" && fail 'a waiting key enrollment passed'
 has "$out" "on; Monolith's key waits to be enrolled"
 has "$out" 'choose Enroll MOK'
+no_key_asked
+
+# The editions on Fedora's kernel need no key, whatever is or isn't enrolled.
+for edition in kde cosmic; do
+    reset
+    no_nvidia
+    deployments signed "$edition" latest 44.20261029.0
+    for state in 'is not enrolled' 'is already enrolled' 'is already in the enrollment request'; do
+        out="$(KEY_STATE="$state" run status)" || fail "the $edition edition wants a key ($state): $out"
+        has "$out" '  + Secure Boot   on'
+        lacks "$out" "Monolith's key"
+        out="$(SB_STATE='SecureBoot disabled' KEY_STATE="$state" run status)" || fail "$out"
+        has "$out" '  - Secure Boot   off'
+        lacks "$out" "Monolith's key"
+        lacks "$out" 'enroll-secure-boot-key'
+    done
+    no_key_asked
+done
+
+# enroll-secure-boot-key -----------------------------------------------------
+reset
+has "$(run enroll-secure-boot-key)" "Monolith's key is already enrolled on this computer."
+no_key_asked
+out="$(KEY_STATE='is not enrolled' run enroll-secure-boot-key)" || fail "$out"
+has "$out" 'Choose Enroll MOK, then Continue, and type the password monolith.'
+enrolls
+
+reset
+has "$(KEY_STATE='is already in the enrollment request' run enroll-secure-boot-key)" 'already waits to be enrolled'
+no_key_asked
+out="$(KEY_STATE='is not enrolled' IMPORT_FAILS=1 run enroll-secure-boot-key)" && fail 'a failed enrollment passed'
+has "$out" "Couldn't ask your computer to trust the key."
+out="$(KEY_STATE='is not enrolled' MONOLITH_MOK_KEY="$test_root/none.der" run enroll-secure-boot-key)" &&
+    fail 'enrolled a key that is not there'
+has "$out" 'The Secure Boot key is missing'
+out="$(run enroll-secure-boot-key now)" && fail 'extra arguments were accepted'
+has "$out" "monolith enroll-secure-boot-key doesn't take arguments."
+
+# The editions on Fedora's kernel have nothing to enroll.
+for edition in kde cosmic; do
+    reset
+    deployments signed "$edition" latest 44.20261029.0
+    out="$(KEY_STATE='is not enrolled' yes_run enroll-secure-boot-key)" || fail "$out"
+    has "$out" "edition runs Fedora's kernel"
+    has "$out" 'Nothing changed.'
+    no_key_asked
+done
+
+# An image that isn't Monolith's could run any kernel, so it gets the key.
+reset
+deployments other os latest 44.20261029.0
+out="$(KEY_STATE='is not enrolled' run enroll-secure-boot-key)" || fail "$out"
+enrolls
 
 reset
 echo enabled >"$sys/kernel/sched_ext/state"
@@ -748,7 +815,48 @@ has "$out" "You're on KDE, for AMD or Intel graphics"
 has "$out" 'monolith edition kde-nvidia'
 out="$(yes_run edition kde-nvidia)" || fail "$out"
 lacks "$out" "doesn't seem to have an NVIDIA card"
+lacks "$out" 'MokManager'
+no_key_asked
 rebased kde-nvidia:latest
+
+# With Secure Boot on, an NVIDIA edition only starts once the computer trusts
+# Monolith's key, so the switch asks for that first.
+reset
+deployments signed kde latest 44.20261029.0
+out="$(KEY_STATE='is not enrolled' yes_run edition kde-nvidia)" || fail "$out"
+has "$out" "this edition's kernel is signed with Monolith's own key"
+has "$out" 'Continue, and type the password monolith.'
+enrolls
+rebased kde-nvidia:latest
+
+reset
+deployments signed kde latest 44.20261029.0
+out="$(KEY_STATE='is not enrolled' IMPORT_FAILS=1 yes_run edition kde-nvidia)" && fail 'switched without the key'
+has "$out" 'nothing was switched'
+not_rebased
+
+reset
+deployments signed kde latest 44.20261029.0
+has "$(KEY_STATE='is not enrolled' run edition kde-nvidia)" 'Nothing changed.'
+no_key_asked
+not_rebased
+out="$(KEY_STATE='is already in the enrollment request' yes_run edition kde-nvidia)" || fail "$out"
+lacks "$out" 'MokManager'
+no_key_asked
+rebased kde-nvidia:latest
+
+reset
+deployments signed kde latest 44.20261029.0
+out="$(SB_STATE='SecureBoot disabled' KEY_STATE='is not enrolled' yes_run edition kde-nvidia)" || fail "$out"
+lacks "$out" 'MokManager'
+no_key_asked
+rebased kde-nvidia:latest
+
+# Leaving an NVIDIA edition needs no key.
+reset
+out="$(KEY_STATE='is not enrolled' yes_run edition kde)" || fail "$out"
+no_key_asked
+rebased kde:latest
 
 reset
 no_nvidia

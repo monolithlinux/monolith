@@ -27,21 +27,10 @@ adopt:
 
 alias enroll-monolith-secure-boot-key := enroll-secure-boot-key
 
-# Let Secure Boot trust Monolith's kernel and drivers
+# Let Secure Boot trust the NVIDIA editions' key
 [group('Setup')]
 enroll-secure-boot-key:
-    #!/usr/bin/bash
-    set -euo pipefail
-    ENROLLMENT_PASSWORD="monolith"
-    SECUREBOOT_KEY=/etc/pki/akmods/certs/akmods-monolith.der
-    if [ ! -f "$SECUREBOOT_KEY" ]; then
-        echo "Secure Boot key not found at $SECUREBOOT_KEY" >&2
-        exit 1
-    fi
-    sudo mokutil --timeout -1
-    echo -e "$ENROLLMENT_PASSWORD\n$ENROLLMENT_PASSWORD" | sudo mokutil --import "$SECUREBOOT_KEY"
-    echo 'At the next reboot the MokManager UEFI menu appears (QWERTY input).'
-    echo 'Select "Enroll MOK", then enter the password "monolith".'
+    "$MONOLITH_LIBEXEC/enroll-secure-boot-key"
 
 # Unlock your encrypted disk with the TPM at boot
 [group('Setup')]

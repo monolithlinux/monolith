@@ -33,7 +33,7 @@ while IFS= read -r f; do
     recipes/recipe-cosmic-nvidia.yml) mark cosmic-nvidia ;;
     recipes/kde.yml|files/kde/*) mark kde kde-nvidia ;;
     recipes/cosmic.yml|files/cosmic/*) mark cosmic cosmic-nvidia ;;
-    recipes/nvidia.yml) mark kde-nvidia cosmic-nvidia ;;
+    recipes/nvidia.yml|recipes/kernel-cachyos.yml) mark kde-nvidia cosmic-nvidia ;;
     # These files do not change an image.
     *.md|LICENSE|.gitignore|justfile|iso/*|tests/*|news/*|.github/dependabot.yml) ;;
     .github/ISSUE_TEMPLATE/*) ;;

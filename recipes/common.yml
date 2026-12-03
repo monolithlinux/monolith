@@ -6,8 +6,10 @@ modules:
   # published after it built this image. Otherwise a package added below can
   # pull in only part of an update. On 2026-11-01 plasma-oxygen brought in
   # Plasma 6.8.2 while KWin stayed on 6.7.5, and the login screen never came
-  # up. Fedora's kernel stays as it is, since the CachyOS kernel replaces it
-  # below, and no new weak dependencies come in.
+  # up. The kernel stays the one the base image came with, because an image
+  # holds exactly one: the KDE and COSMIC editions keep Fedora's until Fedora's
+  # next base image brings a newer one, and the NVIDIA editions swap it for
+  # their own in kernel-cachyos.yml. No new weak dependencies come in.
   - type: script
     snippets:
       - |
@@ -228,66 +230,16 @@ modules:
       - fix-protontricks-icon.sh
     snippets:
       - |
-        # Install a versionlocked CachyOS kernel and sched-ext tools from
-        # transient COPR URLs without shipping repository files.
+        # sched-ext userspace tools, from CachyOS's add-ons COPR through a
+        # transient URL, so no repository file ships. The schedulers run on
+        # any kernel built with sched-ext, and Fedora's is.
         set -euxo pipefail
 
-        kernel_repo="https://download.copr.fedorainfracloud.org/results/bieszczaders/kernel-cachyos/fedora-\$releasever-\$basearch/"
         addons_repo="https://download.copr.fedorainfracloud.org/results/bieszczaders/kernel-cachyos-addons/fedora-\$releasever-\$basearch/"
 
-        # Suppress kernel-install hooks during the bootc transaction; the recipe's
-        # initramfs module runs after depmod and any NVIDIA module build.
-        pushd /usr/lib/kernel/install.d
-        mv 05-rpmostree.install 05-rpmostree.install.bak
-        mv 50-dracut.install 50-dracut.install.bak
-        printf '%s\n' '#!/bin/sh' 'exit 0' > 05-rpmostree.install
-        printf '%s\n' '#!/bin/sh' 'exit 0' > 50-dracut.install
-        chmod +x 05-rpmostree.install 50-dracut.install
-        popd
-
-        for pkg in kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra; do
-          rpm --erase "$pkg" --nodeps || true
-        done
-        rm -rf /usr/lib/modules
-
-        dnf5 -y install --nogpgcheck \
-          --repofrompath "cachyos-kernel,$kernel_repo" \
-          kernel-cachyos kernel-cachyos-core kernel-cachyos-modules kernel-cachyos-devel-matched
-
-        pushd /usr/lib/kernel/install.d
-        mv -f 05-rpmostree.install.bak 05-rpmostree.install
-        mv -f 50-dracut.install.bak 50-dracut.install
-        popd
-
-        # Generate module metadata before later layers and initramfs creation.
-        depmod -a "$(ls /usr/lib/modules)"
-
-        # sched-ext userspace tools
         dnf5 -y install --nogpgcheck \
           --repofrompath "cachyos-addons,$addons_repo" \
           scx-scheds scx-tools
-
-        # Modules are baked at build time; no persistent SELinux boolean is needed.
-
-        # Prevent runtime transactions from replacing the kernel.
-        dnf5 versionlock add \
-          kernel-cachyos \
-          kernel-cachyos-core \
-          kernel-cachyos-modules \
-          kernel-cachyos-devel-matched
-
-  # Sign the CachyOS kernel with the build-only MOK key used by NVIDIA too.
-  - type: script
-    env:
-      PUBLIC_KEY_DER_PATH: /etc/pki/akmods/certs/akmods-monolith.der
-    secrets:
-      - type: file
-        source: ./MOK.priv
-        mount:
-          type: file
-          destination: /tmp/certs/private_key.priv
-    scripts:
-      - sign-kernel.sh
 
   # The boot menu's text for screens with twice the pixels, made from the
   # font GRUB ships. See the script.
@@ -440,7 +392,8 @@ modules:
             auto-update; do
           HOME=/nonexistent /usr/bin/monolith help "$command" >/dev/null
         done
-        for command in status scheduler rollback pr edition report-bug greeting; do
+        for command in status scheduler rollback pr edition report-bug greeting \
+            enroll-secure-boot-key; do
           HOME=/nonexistent "/usr/libexec/monolith/$command" --help >/dev/null
         done
         # The Monolith mark in fastfetch, monolith help and status, and the greeting.
