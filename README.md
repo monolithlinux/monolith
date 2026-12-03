@@ -27,12 +27,12 @@ On top of Kinoite you get:
 | Edition | Image | Choose it if you have |
 | --- | --- | --- |
 | KDE | `kde` | AMD or Intel graphics, or an older NVIDIA card on Nouveau/NVK |
-| KDE NVIDIA | `kde-nvidia` | an NVIDIA card from the GTX 16 or RTX 20 series onward, for NVIDIA's open driver built for the CachyOS kernel |
+| KDE NVIDIA | `kde-nvidia` | an NVIDIA card from the GTX 16 or RTX 20 series onward, for NVIDIA's open driver |
 | COSMIC | `cosmic` | the same graphics as for KDE, and want the COSMIC desktop instead of Plasma |
 | COSMIC NVIDIA | `cosmic-nvidia` | the same cards as for KDE NVIDIA, and want the COSMIC desktop instead of Plasma |
 
-KDE and COSMIC run Fedora's own kernel. The two NVIDIA editions run the CachyOS
-kernel, which is signed with Monolith's own key, like the driver.
+KDE and COSMIC run Fedora's own kernel. The two NVIDIA editions run the kernel
+Bazzite uses, with NVIDIA's driver built for it. Universal Blue signs both.
 
 The COSMIC editions are built on Fedora COSMIC Atomic, and a few things on them
 work differently. [The COSMIC editions](docs/desktop.md#the-cosmic-editions)
@@ -78,8 +78,8 @@ monolith adopt
 ```
 
 **Turn on Secure Boot support.** Only the NVIDIA editions need this. Their kernel
-and NVIDIA driver are signed with Monolith's own key, which your computer needs to
-trust once. Skip it on KDE and COSMIC, which run Fedora's kernel, or if Secure
+and NVIDIA driver are signed with Universal Blue's key, which your computer needs
+to trust once. Skip it on KDE and COSMIC, which run Fedora's kernel, or if Secure
 Boot is off.
 
 ```bash

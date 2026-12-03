@@ -28,6 +28,38 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-02-nvidia-bazzite-kernel"
+date = 2026-12-02
+title = "The NVIDIA editions now run the kernel Bazzite uses"
+category = "System"
+body = """
+The KDE NVIDIA and COSMIC NVIDIA editions now run the kernel Bazzite uses in
+place of the CachyOS kernel, with NVIDIA's driver built for it. Both come
+ready-made from Universal Blue, signed with its key. Easy Anti-Cheat, which
+Fortnite uses, knows that key and doesn't know Monolith's own. As on the other
+editions, the kernel is only the first step for those games.
+
+With Secure Boot on, your computer has to trust Universal Blue's key before it
+can start the new build, so do this before you restart into the update.
+Download the key with the button below, run
+`sudo mokutil --import ~/Downloads/akmods-ublue.der` and pick a password. At
+the next restart choose **Enroll MOK**, then **Continue**, and type that
+password. If the new build won't start, choose the previous one in the boot
+menu and do it there. With Secure Boot off there's nothing to do.
+
+Monolith's own key isn't used any more, and Easy Anti-Cheat wants it gone. If
+you enrolled it, wait until the new build is running. Then
+`sudo mokutil --delete /etc/pki/akmods/certs/akmods-monolith.der` takes it out
+the same way at the next restart. If your disk unlocks by itself with the TPM,
+it may ask for its password after these restarts. Type it, and when you're done
+run `monolith setup-luks-tpm-unlock` once more.
+"""
+note = "Already on the new build? monolith enroll-secure-boot-key enrolls the same key."
+links = [
+  { label = "Download Universal Blue's key", url = "https://github.com/monolithlinux/monolith/raw/main/files/system/etc/pki/akmods/certs/akmods-ublue.der" },
+]
+
+[[announcements]]
 id = "2026-12-02-fedora-kernel"
 date = 2026-12-02
 title = "KDE and COSMIC now run Fedora's kernel"
@@ -35,7 +67,7 @@ category = "System"
 body = """
 The KDE and COSMIC editions now run Fedora's own kernel in place of the CachyOS
 kernel. It comes with your next update and restart, and there's nothing to set
-up. The NVIDIA editions stay on the CachyOS kernel for now.
+up. The NVIDIA editions get the kernel Bazzite uses and have their own entry.
 
 The reason is anti-cheat. Easy Anti-Cheat's new Linux support, which Fortnite
 uses, only accepts a kernel signed with a key Epic knows. Fedora's is one of
@@ -567,8 +599,8 @@ Monolith images are now built on Fedora's own Kinoite image instead of
 Universal Blue's. Nothing is required from you: the next update switches
 over by itself and keeps your settings, Flatpaks, and Secure Boot key.
 
-- **Same tools:** the CachyOS kernel, Terra Mesa, Steam, codecs, controller
-  rules, and the daily automatic updates are all still included.
+- **Same tools:** Terra Mesa, Steam, codecs, controller rules, and the daily
+  automatic updates are all still included.
 - **Same commands:** `ujust monolith-adopt` and
   `ujust enroll-monolith-secure-boot-key` work as before. Run `ujust` to see
   Monolith's own list of helper commands; Universal Blue's extra recipes

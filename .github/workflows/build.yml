@@ -62,6 +62,10 @@ jobs:
         run: bash tests/pick-editions.sh
       - name: Test the kernel check
         run: bash tests/check-kernel.sh
+      - name: Test the NVIDIA kernel install and its check
+        run: |
+          bash tests/install-nvidia-kernel.sh
+          python3 tests/check-nvidia-kernel.py
       - name: Test the Plasma version check
         run: python3 tests/plasma-versions.py
       - name: Test COSMIC Terminal's defaults
@@ -212,18 +216,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - name: Extract kernel signing key
-        shell: bash
-        env:
-          KERNEL_SIGNING_SECRET: ${{ secrets.KERNEL_SIGNING_SECRET }}
-        run: |
-          if [ -z "${KERNEL_SIGNING_SECRET}" ]; then
-            echo "::error::KERNEL_SIGNING_SECRET is not set (run 'just generate-secureboot-key' and add it)." >&2
-            exit 1
-          fi
-          printf '%s' "${KERNEL_SIGNING_SECRET}" | base64 -d > MOK.priv
-          chmod 600 MOK.priv
 
       - name: Install Chunkah dependencies
         shell: bash

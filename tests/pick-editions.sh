@@ -36,7 +36,8 @@ check files/kde/usr/bin/monolith-ghostty "$kde"
 check recipes/cosmic.yml "$cosmic"
 check files/cosmic/usr/share/cosmic/com.system76.CosmicTerm/v1/font_name "$cosmic"
 check recipes/nvidia.yml $'kde-nvidia\ncosmic-nvidia'
-check recipes/kernel-cachyos.yml $'kde-nvidia\ncosmic-nvidia'
+check files/scripts/install-nvidia-kernel.sh $'kde-nvidia\ncosmic-nvidia'
+check files/scripts/check-nvidia-kernel.py $'kde-nvidia\ncosmic-nvidia'
 check recipes/common.yml "$all"
 check files/system/usr/bin/monolith "$all"
 check unknown-file "$all"

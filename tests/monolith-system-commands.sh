@@ -191,7 +191,7 @@ cat >"$test_root/tags.json" <<'EOF'
 EOF
 
 export PATH="$bin:$PATH" NO_COLOR=1 MONOLITH_SYSFS="$sys" MONOLITH_ETC="$etc" MONOLITH_VENDOR="$vendor" \
-    MONOLITH_OS_RELEASE="$test_root/os-release" MONOLITH_MOK_KEY="$test_root/monolith.der" \
+    MONOLITH_OS_RELEASE="$test_root/os-release" MONOLITH_MOK_KEY="$test_root/ublue.der" \
     XDG_STATE_HOME="$test_root/state"
 unset MONOLITH_YES DISPLAY WAYLAND_DISPLAY
 : >"$MONOLITH_MOK_KEY"
@@ -256,8 +256,9 @@ rebased() { [ "$(cat "$log/rpm-ostree" 2>/dev/null)" = "rebase ostree-image-sign
 cancelled() { [ "$(cat "$log/rpm-ostree" 2>/dev/null)" = "cleanup -p" ] ||
     fail "expected cleanup -p, got: $(cat "$log/rpm-ostree" 2>/dev/null)"; }
 not_rebased() { [ ! -e "$log/rpm-ostree" ] || fail "rpm-ostree changed something: $(cat "$log/rpm-ostree")"; }
-# enrolls and no_key_asked: the firmware was asked to trust Monolith's key,
-# with the password typed twice, or mokutil was asked to change nothing.
+# enrolls and no_key_asked: the firmware was asked to trust the NVIDIA
+# editions' key, with the password typed twice, or mokutil was asked to change
+# nothing.
 enrolls() { [ "$(cat "$log/mokutil" 2>/dev/null)" = "timeout -1"$'\n'"import $MONOLITH_MOK_KEY monolith monolith" ] ||
     fail "expected the key to be enrolled, got: $(cat "$log/mokutil" 2>/dev/null)"; }
 no_key_asked() { [ ! -e "$log/mokutil" ] || fail "mokutil was asked: $(cat "$log/mokutil")"; }
@@ -412,9 +413,9 @@ has "$out" '  - Secure Boot   off'
 has "$out" 'Before you turn it on:'
 has "$out" '-> monolith enroll-secure-boot-key'
 out="$(SB_STATE='SecureBoot disabled' KEY_STATE='is already enrolled' run status)" || fail "$out"
-has "$out" "off; Monolith's key is enrolled, so you can turn it on"
+has "$out" "off; Universal Blue's key is enrolled, so you can turn it on"
 out="$(KEY_STATE='is already in the enrollment request' run status)" && fail 'a waiting key enrollment passed'
-has "$out" "on; Monolith's key waits to be enrolled"
+has "$out" "on; Universal Blue's key waits to be enrolled"
 has "$out" 'choose Enroll MOK'
 no_key_asked
 
@@ -426,10 +427,10 @@ for edition in kde cosmic; do
     for state in 'is not enrolled' 'is already enrolled' 'is already in the enrollment request'; do
         out="$(KEY_STATE="$state" run status)" || fail "the $edition edition wants a key ($state): $out"
         has "$out" '  + Secure Boot   on'
-        lacks "$out" "Monolith's key"
+        lacks "$out" "Universal Blue's key"
         out="$(SB_STATE='SecureBoot disabled' KEY_STATE="$state" run status)" || fail "$out"
         has "$out" '  - Secure Boot   off'
-        lacks "$out" "Monolith's key"
+        lacks "$out" "Universal Blue's key"
         lacks "$out" 'enroll-secure-boot-key'
     done
     no_key_asked
@@ -437,7 +438,7 @@ done
 
 # enroll-secure-boot-key -----------------------------------------------------
 reset
-has "$(run enroll-secure-boot-key)" "Monolith's key is already enrolled on this computer."
+has "$(run enroll-secure-boot-key)" "Universal Blue's key is already enrolled on this computer."
 no_key_asked
 out="$(KEY_STATE='is not enrolled' run enroll-secure-boot-key)" || fail "$out"
 has "$out" 'Choose Enroll MOK, then Continue, and type the password monolith.'
@@ -820,11 +821,11 @@ no_key_asked
 rebased kde-nvidia:latest
 
 # With Secure Boot on, an NVIDIA edition only starts once the computer trusts
-# Monolith's key, so the switch asks for that first.
+# Universal Blue's key, so the switch asks for that first.
 reset
 deployments signed kde latest 44.20261029.0
 out="$(KEY_STATE='is not enrolled' yes_run edition kde-nvidia)" || fail "$out"
-has "$out" "this edition's kernel is signed with Monolith's own key"
+has "$out" "this edition's kernel is signed with Universal Blue's"
 has "$out" 'Continue, and type the password monolith.'
 enrolls
 rebased kde-nvidia:latest

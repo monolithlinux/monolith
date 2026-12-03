@@ -1,5 +1,4 @@
 # Monolith maintainer tasks. Run `just` to list.
-# The self-managed MOK signs the kernel and out-of-tree modules.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -9,22 +8,9 @@ export BB_REGISTRY_NAMESPACE := "monolithlinux"
 _default:
     @just --list
 
-# Build a recipe locally (needs MOK.priv present; run generate-secureboot-key first).
+# Build a recipe locally.
 build recipe="recipes/recipe-kde.yml":
     bluebuild build {{recipe}}
-
-# Generate the private CI secret and public image certificate. Regeneration
-# rotates the key and requires every machine to enroll it again.
-generate-secureboot-key:
-    openssl req -config ./openssl.cnf \
-        -new -x509 -newkey rsa:2048 \
-        -nodes -days 36500 -outform DER \
-        -keyout ./MOK.priv \
-        -out ./files/system/etc/pki/akmods/certs/akmods-monolith.der
-    @echo
-    @echo "Wrote MOK.priv (keep secret) and files/system/.../akmods-monolith.der (commit)."
-    @echo "Add MOK.priv as the KERNEL_SIGNING_SECRET GitHub Actions secret, base64-encoded:"
-    @echo "  base64 -w0 MOK.priv | gh secret set KERNEL_SIGNING_SECRET -R monolithlinux/monolith"
 
 # Build a live ISO into .iso/ using the same path as Generate ISO.
 generate-iso image="ghcr.io/monolithlinux/kde:latest":

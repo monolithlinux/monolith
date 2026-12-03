@@ -11,14 +11,16 @@
 #   MONOLITH_OS_RELEASE  /usr/lib/os-release
 #   MONOLITH_REGISTRY    https://ghcr.io
 #   MONOLITH_GITHUB_API  https://api.github.com
-#   MONOLITH_MOK_KEY     Monolith's Secure Boot key (DER)
+#   MONOLITH_MOK_KEY     the NVIDIA editions' Secure Boot key (DER)
 
 MONOLITH_SYSFS="${MONOLITH_SYSFS:-/sys}"
 MONOLITH_PROC="${MONOLITH_PROC:-/proc}"
 MONOLITH_OS_RELEASE="${MONOLITH_OS_RELEASE:-/usr/lib/os-release}"
 MONOLITH_REGISTRY="${MONOLITH_REGISTRY:-https://ghcr.io}"
 MONOLITH_GITHUB_API="${MONOLITH_GITHUB_API:-https://api.github.com}"
-MONOLITH_MOK_KEY="${MONOLITH_MOK_KEY:-/etc/pki/akmods/certs/akmods-monolith.der}"
+# Universal Blue's key. The NVIDIA editions' kernel and NVIDIA driver come from
+# Universal Blue, signed with it.
+MONOLITH_MOK_KEY="${MONOLITH_MOK_KEY:-/etc/pki/akmods/certs/akmods-ublue.der}"
 # What MokManager asks for before it enrolls a key. It only proves that
 # someone is at the keyboard, so it's no secret.
 MONOLITH_MOK_PASSWORD=monolith
@@ -537,7 +539,7 @@ has_nvidia_gpu() {
 
 # edition_key EDITION: the key Secure Boot has to trust before that edition
 # can start, as a DER file. The NVIDIA editions' kernel and driver are signed
-# with Monolith's own key. The other editions run Fedora's kernel, which
+# with Universal Blue's key. The other editions run Fedora's kernel, which
 # Secure Boot trusts as it is, so nothing is printed for them.
 edition_key() {
     case "$1" in

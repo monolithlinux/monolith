@@ -86,8 +86,8 @@ elif [[ $name != *-nvidia ]] && has_nvidia_gpu; then
     printf "Your NVIDIA card will run on Nouveau/NVK instead of NVIDIA's driver.\n\n"
 fi
 # With Secure Boot on, the firmware refuses a kernel signed with a key it
-# doesn't know, and the NVIDIA editions' kernel is signed with Monolith's own.
-# So that key is on its way in before the switch.
+# doesn't know, and the NVIDIA editions' kernel is signed with Universal
+# Blue's. So that key is on its way in before the switch.
 key="$(edition_key "$name")"
 enroll=no
 if [[ -n $key && $(secure_boot) == on ]]; then
@@ -102,8 +102,8 @@ if [[ ${NEXT_TAG:-$IMAGE_TAG} != latest ]]; then
 fi
 printf 'Your apps, files and settings stay.\n\n'
 if [[ $enroll == yes ]]; then
-    printf "Secure Boot is on, and this edition's kernel is signed with Monolith's own key,\n"
-    printf "which your computer doesn't trust yet. Switching asks for that as well.\n\n"
+    printf "Secure Boot is on, and this edition's kernel is signed with Universal Blue's\n"
+    printf "key, which your computer doesn't trust yet. Switching asks for that as well.\n\n"
 fi
 ask "Switch to the $name edition?" || { echo "Nothing changed."; exit 0; }
 if [[ $enroll == yes ]]; then

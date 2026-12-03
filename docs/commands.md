@@ -202,7 +202,7 @@ apps, files and settings stay, and the switch takes effect when you restart. To
 call it off before then, run `monolith edition` with the edition you're still
 on.
 
-The NVIDIA editions' kernel is signed with Monolith's own key. With Secure Boot
+The NVIDIA editions' kernel is signed with Universal Blue's key. With Secure Boot
 on, a switch to one of them also asks your computer to trust that key: after the
 restart, choose **Enroll MOK → Continue** in the MokManager screen and type
 `monolith` as the password.
@@ -215,7 +215,7 @@ to the new one.
 `monolith adopt` gives an account that existed before you switched to Monolith
 the default settings it's missing, and rebuilds its font cache.
 
-`monolith enroll-secure-boot-key` lets Secure Boot trust Monolith's own key,
+`monolith enroll-secure-boot-key` lets Secure Boot trust Universal Blue's key,
 which signs the kernel and NVIDIA driver of the NVIDIA editions. Restart
 afterwards, choose **Enroll MOK → Continue** in the MokManager screen, and type
 `monolith` as the password. KDE and COSMIC run Fedora's kernel and have nothing

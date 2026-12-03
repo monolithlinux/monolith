@@ -1,7 +1,7 @@
 cosign.key
 cosign.private
 /Containerfile
-# Secure Boot signing private key (MOK). Lives in the KERNEL_SIGNING_SECRET
-# CI secret / locally only; never commit it. Only the .der cert is committed.
+# The private half of Monolith's old Secure Boot key. No build uses it any
+# more, and it must never be committed.
 MOK.priv
 /.iso/

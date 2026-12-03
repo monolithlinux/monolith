@@ -9,7 +9,7 @@ modules:
   # up. The kernel stays the one the base image came with, because an image
   # holds exactly one: the KDE and COSMIC editions keep Fedora's until Fedora's
   # next base image brings a newer one, and the NVIDIA editions swap it for
-  # their own in kernel-cachyos.yml. No new weak dependencies come in.
+  # the one Bazzite uses in nvidia.yml. No new weak dependencies come in.
   - type: script
     snippets:
       - |

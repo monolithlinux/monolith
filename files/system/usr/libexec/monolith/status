@@ -141,7 +141,7 @@ else
     row note "Auto updates" "off" "" "monolith toggle-updates enable"
 fi
 
-# Secure Boot, and Monolith's key where this edition's kernel and NVIDIA
+# Secure Boot, and Universal Blue's key where this edition's kernel and NVIDIA
 # driver are signed with it. The editions on Fedora's kernel need no key.
 key_file="$(edition_key "${IMAGE_EDITION-}")"
 key=none
@@ -150,7 +150,7 @@ enroll="Restart, choose Enroll MOK, and type the password $MONOLITH_MOK_PASSWORD
 case "$(secure_boot)" in
     on)
         if [[ $key == pending ]]; then
-            row warn "Secure Boot" "on; Monolith's key waits to be enrolled" "$enroll" ""
+            row warn "Secure Boot" "on; Universal Blue's key waits to be enrolled" "$enroll" ""
         else
             row ok "Secure Boot" "on"
         fi
@@ -158,8 +158,8 @@ case "$(secure_boot)" in
     off)
         case "$key" in
             none) row note "Secure Boot" "off" ;;
-            enrolled) row note "Secure Boot" "off; Monolith's key is enrolled, so you can turn it on" ;;
-            pending) row warn "Secure Boot" "off; Monolith's key waits to be enrolled" "$enroll" "" ;;
+            enrolled) row note "Secure Boot" "off; Universal Blue's key is enrolled, so you can turn it on" ;;
+            pending) row warn "Secure Boot" "off; Universal Blue's key waits to be enrolled" "$enroll" "" ;;
             *) row note "Secure Boot" "off" "Before you turn it on:" "monolith enroll-secure-boot-key" ;;
         esac
         ;;

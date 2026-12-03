@@ -6,7 +6,7 @@
 # computer starts the first kernel ostree finds in the image, and Easy
 # Anti-Cheat only accepts a kernel that Fedora signed, so a second kernel or
 # somebody else's must not slip in with a later package. The NVIDIA editions
-# swap the kernel and check their own in nvidia.yml.
+# swap the kernel and have check-nvidia-kernel.py for theirs.
 #
 # Without arguments it checks /usr/lib/modules; tests/check-kernel.sh passes
 # another folder.
