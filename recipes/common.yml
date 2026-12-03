@@ -351,7 +351,7 @@ modules:
         HOME=/nonexistent python3 -B /usr/libexec/monolith/gear-lever-app --help >/dev/null
         # Programs the catalog, the updater and the system commands run.
         for command in fzf python3 curl flock readelf flatpak jq just lspci mokutil xdg-open busctl \
-            rpm-ostree fwupdmgr distrobox podman; do
+            rpm-ostree fwupdmgr distrobox podman openssl modinfo; do
           command -v "$command" >/dev/null
         done
         # monolith update replaced topgrade. (set -e ignores a command negated

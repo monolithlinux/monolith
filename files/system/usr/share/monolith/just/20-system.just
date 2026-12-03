@@ -6,6 +6,12 @@
 status:
     "$MONOLITH_LIBEXEC/status"
 
+# Check this computer for Fortnite's anti-cheat
+[group('System')]
+[positional-arguments]
+check-anticheat ACTION="":
+    "$MONOLITH_LIBEXEC/check-anticheat" "$@"
+
 # Switch between your desktop's two editions
 [group('System')]
 [positional-arguments]

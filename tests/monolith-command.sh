@@ -33,7 +33,7 @@ EOF
 }
 stand_in "$usr/libexec/monolith/software" catalog \
     '[ "${1-}" != __ids ] || printf "sidra\tSidra\nepic-games\tEpic Games Launcher\n"'
-for script in status scheduler rollback pr edition report-bug; do
+for script in status check-anticheat scheduler rollback pr edition report-bug; do
     stand_in "$usr/libexec/monolith/$script" "$script" \
         '[ "${1-}" != --help ] || echo "Usage: monolith '"$script"' [details]"'
 done
@@ -72,7 +72,7 @@ groups="$(grep -E '^[A-Z][a-z]+$' <<<"$help" | tr '\n' ' ')"
 [ "$groups" = 'Apps Updates System Setup Troubleshooting ' ] || fail "help groups: $groups"
 for command in list 'install <app>...' 'remove <app>...' 'update <app>...' update changelogs 'rollback \[date\]' \
     'pr \[number\]' \
-    'toggle-updates \[action\]' update-firmware status 'edition \[name\]' 'scheduler \[mode\]' 'boot-menu \[mode\]' clean-system \
+    'toggle-updates \[action\]' update-firmware status 'check-anticheat \[action\]' 'edition \[name\]' 'scheduler \[mode\]' 'boot-menu \[mode\]' clean-system \
     check-idle-power-draw bios bios-info adopt enroll-secure-boot-key setup-luks-tpm-unlock \
     remove-luks-tpm-unlock report-bug logs-this-boot logs-last-boot check-local-overrides; do
     grep -Eq "^  $command +[A-Z]" <<<"$help" || fail "help does not list $command"
@@ -179,12 +179,31 @@ out="$(monolith pr 63 64 2>&1)" && fail 'two pull requests at once were accepted
 grep -q 'monolith pr takes at most one argument' <<<"$out" || fail "too many pull requests: $out"
 not_called pr
 
+# check-anticheat takes its options the way Bazzite's ujust check-anticheat
+# does, so they reach the script as they were typed, under the old name too.
+fresh
+monolith check-anticheat
+logged check-anticheat ''
+fresh
+monolith check-anticheat --set-kargs
+logged check-anticheat '--set-kargs'
+fresh
+ujust check-anticheat --unset-kargs
+logged check-anticheat '--unset-kargs'
+fresh
+out="$(monolith check-anticheat --set-kargs --unset-kargs 2>&1)" && fail 'two options at once were accepted'
+grep -q 'monolith check-anticheat takes at most one argument' <<<"$out" || fail "too many options: $out"
+not_called check-anticheat
+
 # monolith help COMMAND explains one command.
 out="$(monolith help scheduler)"
 grep -q '^monolith scheduler \[mode\]$' <<<"$out" || fail "help scheduler: $out"
 grep -q 'Usage: monolith scheduler' <<<"$out" || fail 'help scheduler skipped the details'
 out="$(monolith help device-info)"
 grep -q '^monolith report-bug$' <<<"$out" || fail "help for an old name: $out"
+out="$(monolith help check-anticheat)"
+grep -q '^monolith check-anticheat \[action\]$' <<<"$out" || fail "help check-anticheat: $out"
+grep -q 'Usage: monolith check-anticheat' <<<"$out" || fail 'help check-anticheat skipped the details'
 # update explains both of its forms itself.
 out="$(monolith help update)"
 grep -q '^Usage: monolith update \[--list\]' <<<"$out" || fail "help update: $out"
@@ -212,6 +231,8 @@ grep -q $'^pr\t[^\t]*\t-=Show the pull requests you can try, and pick one;list=[
     fail 'menu lacks pr choices'
 grep -q $'^boot-menu\t[^\t]*\t-=Show whether Monolith\'s look is on;on=[^;]*;off=' <<<"$menu" || fail 'menu lacks boot-menu choices'
 grep -q $'^status\t[^\t]*\t$' <<<"$menu" || fail 'status should not have choices'
+grep -q $'^check-anticheat\t[^\t]*\t-=Check this computer;--set-kargs=[^;]*;--unset-kargs=[^;]*$' <<<"$menu" ||
+    fail 'menu lacks check-anticheat choices'
 
 # Tab completion.
 words() { monolith __complete "$@" | cut -f1 | tr '\n' ' '; }
@@ -228,6 +249,7 @@ done
 [ "$(words update --list)" = '' ] || fail "update --list completion: $(words update --list)"
 [ "$(words scheduler)" = 'gaming powersave auto off lowlatency ' ] || fail "scheduler completion: $(words scheduler)"
 [ "$(words edition)" = 'kde kde-nvidia ' ] || fail "edition completion: $(words edition)"
+[ "$(words check-anticheat)" = '--set-kargs --unset-kargs ' ] || fail "check-anticheat completion: $(words check-anticheat)"
 # The editions offered are the ones for this computer's desktop: COSMIC's two
 # on a COSMIC edition, and all of them where the desktop isn't one of Monolith's.
 printf 'NAME=Monolith\nPRETTY_NAME="Monolith COSMIC"\nVARIANT_ID="cosmic"\n' >"$test_root/os-release"
@@ -309,15 +331,16 @@ mkdir -p "$menu_usr/bin" "$menu_usr/libexec/monolith" "$menu_usr/share" "$test_r
 cp "$repo_root/files/system/usr/bin/monolith" "$menu_usr/bin/"
 cp "$repo_root/files/system/usr/libexec/monolith/"{software,common.sh,gear-lever-app,ghostty-themes} "$menu_usr/libexec/monolith/"
 cp -r "$repo_root/files/system/usr/share/monolith" "$menu_usr/share/"
-for script in status scheduler rollback pr edition report-bug; do
+for script in status check-anticheat scheduler rollback pr edition report-bug; do
     stand_in "$menu_usr/libexec/monolith/$script" "$script"
 done
 stand_in "$test_root/menu/bin/sudo" sudo 'exit 1'
 # Ghostty's themes, the Appearance entry, are only offered beside Ghostty.
 stand_in "$test_root/menu/bin/ghostty" ghostty
 fresh
-# 10 System tools, 9 scheduler, 2 gaming, Enter, 23 Back, 11 Exit.
-printf '10\n9\n2\n\n23\n11\n' | PATH="$test_root/menu/bin:$PATH" HOME="$test_root/menu/home" TERM=dumb \
+# 10 System tools, 8 check-anticheat, 2 --set-kargs, Enter, 10 scheduler,
+# 2 gaming, Enter, 24 Back, 11 Exit.
+printf '10\n8\n2\n\n10\n2\n\n24\n11\n' | PATH="$test_root/menu/bin:$PATH" HOME="$test_root/menu/home" TERM=dumb \
     MONOLITH_SELECTOR=numbered timeout 60 script -qec "$menu_usr/bin/monolith" /dev/null >"$test_root/menu.out" 2>&1 ||
     fail "the catalog menu did not finish: $(tail -n 5 "$test_root/menu.out")"
 menu_out="$(tr -d '\r' <"$test_root/menu.out")"
@@ -326,6 +349,8 @@ grep -Eq '^  10\) System tools +Status, updates, scheduler, rollback and more$' 
 grep -Eq '^  11\) Exit$' <<<"$menu_out" || fail 'Exit is not last'
 grep -Eq '^   2\) Gaming: scx_lavd tuned for low latency$' <<<"$menu_out" || fail 'scheduler choices missing'
 logged scheduler 'gaming '
+grep -Eq '^   2\) Set the kernel arguments it asks for$' <<<"$menu_out" || fail 'check-anticheat choices missing'
+logged check-anticheat '--set-kargs'
 not_called sudo
 
 printf 'monolith command tests passed\n'

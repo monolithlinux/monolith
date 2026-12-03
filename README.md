@@ -135,6 +135,7 @@ earlier build, firmware, Secure Boot, logs and more. You'll also find them under
 
 ```bash
 monolith status             # check this computer and see what needs attention
+monolith check-anticheat    # check this computer for Fortnite's anti-cheat
 monolith rollback           # go back to the build you had before the last update
 monolith scheduler gaming   # switch on a CPU scheduler tuned for low latency
 monolith report-bug         # start a bug report with your system details

@@ -20,51 +20,6 @@ EOF
     *) die "monolith status doesn't take arguments." ;;
 esac
 
-# row LEVEL KEY VALUE [NOTE COMMAND]...: one line of the card. LEVEL is ok,
-# warn (needs attention), wait (happens at the next restart) or note. Each
-# NOTE and COMMAND pair goes below the line; either can be empty.
-rows=()
-warnings=0
-row() {
-    local entry="$1"$'\x1f'"$2"$'\x1f'"$3"
-    [[ $1 != warn ]] || warnings=$((warnings + 1))
-    shift 3
-    while (($# >= 2)); do
-        entry+=$'\x1f'"$1"$'\x1e'"$2"
-        shift 2
-    done
-    rows+=("$entry")
-}
-
-# hint TEXT COLOR: a line under a row, lined up with the values, or further
-# left when it wouldn't fit there.
-hint() {
-    local indent=18
-    if ((indent + ${#1} > MONOLITH_COLUMNS && ${#1} + 4 <= MONOLITH_COLUMNS)); then
-        indent=4
-    fi
-    printf '%*s%s%s%s\n' "$indent" '' "$2" "$1" "$RESET"
-}
-
-print_rows() {
-    local entry pair note command symbol color fields=()
-    for entry in "${rows[@]}"; do
-        IFS=$'\x1f' read -r -a fields <<<"$entry"
-        case "${fields[0]}" in
-            ok) symbol="$SYM_OK" color="$GOOD" ;;
-            warn) symbol="$SYM_WARN" color="$WARN$BOLD" ;;
-            wait) symbol="$SYM_UP" color="$ACCENT" ;;
-            *) symbol="$SYM_NOTE" color="$DIM" ;;
-        esac
-        printf '  %s%s%s %s%-13s%s %s\n' "$color" "$symbol" "$RESET" "$BOLD" "${fields[1]}" "$RESET" "${fields[2]}"
-        for pair in "${fields[@]:3}"; do
-            note="${pair%%$'\x1e'*}" command="${pair#*$'\x1e'}"
-            [[ -z $note ]] || hint "$note" "$DIM"
-            [[ -z $command ]] || hint "$SYM_TO $command" "$ACCENT"
-        done
-    done
-}
-
 monolith_columns
 
 # The build, and whether updates reach it.
@@ -92,53 +47,53 @@ if load_image_info; then
     back="monolith rollback latest"
     [[ $NEXT_TAG != pr-* ]] || back="monolith pr latest"
     if [[ $switching && $NEXT_TAG == latest && $IMAGE_TAG == latest ]]; then
-        row wait Updates "switching to $switching" "It starts at your next restart." ""
+        card_row wait Updates "switching to $switching" "It starts at your next restart." ""
     elif [[ $switching && $NEXT_TAG == latest ]]; then
-        row wait Updates "returning to $switching" \
+        card_row wait Updates "returning to $switching" \
             "It starts at your next restart, and daily updates resume." ""
     elif [[ $switching && $NEXT_TAG =~ ^[0-9]{8}$ && $IMAGE_TAG == latest ]]; then
-        row "$level" Updates "going back to $switching" \
+        card_row "$level" Updates "going back to $switching" \
             "It starts at your next restart and pauses system updates." "" \
             "To stay on the newest build instead:" "monolith rollback latest"
     elif [[ $switching && $NEXT_TAG =~ ^[0-9]{8}$ ]]; then
-        row "$level" Updates "switching to $switching" \
+        card_row "$level" Updates "switching to $switching" \
             "It starts at your next restart. System updates stay paused." "" \
             "For the newest build instead:" "monolith rollback latest"
     elif [[ $switching && $IMAGE_TAG == latest ]]; then
-        row "$level" Updates "switching to $switching" \
+        card_row "$level" Updates "switching to $switching" \
             "It starts at your next restart." "" \
             "To stay on the regular builds instead:" "$back"
     elif [[ $switching ]]; then
-        row "$level" Updates "switching to $switching" \
+        card_row "$level" Updates "switching to $switching" \
             "It starts at your next restart." "" \
             "For the newest regular build instead:" "$back"
     elif [[ $IMAGE_EDITION && $IMAGE_TAG =~ ^[0-9]{8}$ ]]; then
-        row warn Updates "paused on the build from $(nice_date "$IMAGE_TAG")" \
+        card_row warn Updates "paused on the build from $(nice_date "$IMAGE_TAG")" \
             "When you're ready for the newest build:" "monolith rollback latest"
     elif [[ $IMAGE_EDITION && $IMAGE_TAG == pr-* ]]; then
-        row warn Updates "on $(describe_build "$IMAGE_TAG")" \
+        card_row warn Updates "on $(describe_build "$IMAGE_TAG")" \
             "It gets that pull request's builds, not the daily ones." "" \
             "To return to the newest regular build:" "monolith pr latest"
     elif [[ $NEXT_VERSION && $STAGED == yes ]]; then
-        row wait Updates "build $NEXT_VERSION is downloaded; restart to use it"
+        card_row wait Updates "build $NEXT_VERSION is downloaded; restart to use it"
     elif [[ $NEXT_VERSION ]]; then
-        row wait Updates "your next restart starts build $NEXT_VERSION"
+        card_row wait Updates "your next restart starts build $NEXT_VERSION"
     else
-        row ok Updates "up to date as of the last check"
+        card_row ok Updates "up to date as of the last check"
     fi
     if [[ $IMAGE_SIGNED == no && $IMAGE_EDITION ]]; then
-        row warn Signature "updates aren't checked against Monolith's signature" \
+        card_row warn Signature "updates aren't checked against Monolith's signature" \
             "Switch to the signed image:" "rpm-ostree rebase ostree-image-signed:docker://$IMAGE_NAME:${IMAGE_TAG:-latest}"
     fi
-    [[ -z ${LAYERED-} ]] || row note Layered "${LAYERED// /, }"
+    [[ -z ${LAYERED-} ]] || card_row note Layered "${LAYERED// /, }"
 else
     build="unknown, rpm-ostree didn't answer"
 fi
 
 if systemctl -q is-enabled rpm-ostreed-automatic.timer 2>/dev/null; then
-    row ok "Auto updates" "on, daily"
+    card_row ok "Auto updates" "on, daily"
 else
-    row note "Auto updates" "off" "" "monolith toggle-updates enable"
+    card_row note "Auto updates" "off" "" "monolith toggle-updates enable"
 fi
 
 # Secure Boot, and Universal Blue's key where this edition's kernel and NVIDIA
@@ -150,20 +105,20 @@ enroll="Restart, choose Enroll MOK, and type the password $MONOLITH_MOK_PASSWORD
 case "$(secure_boot)" in
     on)
         if [[ $key == pending ]]; then
-            row warn "Secure Boot" "on; Universal Blue's key waits to be enrolled" "$enroll" ""
+            card_row warn "Secure Boot" "on; Universal Blue's key waits to be enrolled" "$enroll" ""
         else
-            row ok "Secure Boot" "on"
+            card_row ok "Secure Boot" "on"
         fi
         ;;
     off)
         case "$key" in
-            none) row note "Secure Boot" "off" ;;
-            enrolled) row note "Secure Boot" "off; Universal Blue's key is enrolled, so you can turn it on" ;;
-            pending) row warn "Secure Boot" "off; Universal Blue's key waits to be enrolled" "$enroll" "" ;;
-            *) row note "Secure Boot" "off" "Before you turn it on:" "monolith enroll-secure-boot-key" ;;
+            none) card_row note "Secure Boot" "off" ;;
+            enrolled) card_row note "Secure Boot" "off; Universal Blue's key is enrolled, so you can turn it on" ;;
+            pending) card_row warn "Secure Boot" "off; Universal Blue's key waits to be enrolled" "$enroll" "" ;;
+            *) card_row note "Secure Boot" "off" "Before you turn it on:" "monolith enroll-secure-boot-key" ;;
         esac
         ;;
-    *) row note "Secure Boot" "not available on this computer" ;;
+    *) card_row note "Secure Boot" "not available on this computer" ;;
 esac
 
 # The NVIDIA driver, where it matters. The advice names this desktop's two
@@ -174,28 +129,28 @@ plain="${IMAGE_EDITION:-kde}"
 plain="${plain%-nvidia}"
 plain_label="${MONOLITH_EDITION_LABELS[$plain]-$plain}"
 if [[ -r $MONOLITH_SYSFS/module/nvidia/version ]]; then
-    row ok NVIDIA "driver $(<"$MONOLITH_SYSFS/module/nvidia/version") is running"
+    card_row ok NVIDIA "driver $(<"$MONOLITH_SYSFS/module/nvidia/version") is running"
 elif [[ ${IMAGE_EDITION-} == *-nvidia && $nvidia_gpu == yes ]]; then
-    row warn NVIDIA "the driver didn't load" \
+    card_row warn NVIDIA "the driver didn't load" \
         "Its messages from this boot:" "journalctl -b -k --grep=nvidia" \
         "Cards older than the GTX 16 series need the $plain_label edition:" "monolith edition $plain"
 elif [[ ${IMAGE_EDITION-} == *-nvidia ]]; then
-    row warn NVIDIA "no NVIDIA card found" \
+    card_row warn NVIDIA "no NVIDIA card found" \
         "The $plain_label edition fits this computer better:" "monolith edition $plain"
 elif [[ $nvidia_gpu == yes ]]; then
-    row note NVIDIA "card found, running on Nouveau/NVK" \
+    card_row note NVIDIA "card found, running on Nouveau/NVK" \
         "For NVIDIA's own driver on a GTX 16, RTX 20 or newer card:" "monolith edition ${plain}-nvidia"
 fi
 
 # The last full update, which monolith update records for the login reminder.
 if days="$(full_update_days)"; then
     if ((days >= 7)); then
-        row warn "Full update" "$(days_ago "$days")" "Update your apps, containers and dev tools:" "monolith update"
+        card_row warn "Full update" "$(days_ago "$days")" "Update your apps, containers and dev tools:" "monolith update"
     else
-        row ok "Full update" "$(days_ago "$days")"
+        card_row ok "Full update" "$(days_ago "$days")"
     fi
 else
-    row note "Full update" "not run yet" "" "monolith update"
+    card_row note "Full update" "not run yet" "" "monolith update"
 fi
 
 # The CPU scheduler.
@@ -215,20 +170,20 @@ if [[ -r $MONOLITH_SYSFS/kernel/sched_ext/state ]]; then
             3) name+=" in low latency mode" ;;
             4) name+=" in server mode" ;;
         esac
-        row ok Scheduler "$name"
+        card_row ok Scheduler "$name"
     else
-        row note Scheduler "the kernel's own" "" "monolith scheduler gaming"
+        card_row note Scheduler "the kernel's own" "" "monolith scheduler gaming"
     fi
 fi
 
-if ((warnings == 0)); then
+if ((CARD_WARNINGS == 0)); then
     verdict="$GOOD$SYM_OK Everything looks fine$RESET"
-elif ((warnings == 1)); then
+elif ((CARD_WARNINGS == 1)); then
     verdict="$WARN$BOLD$SYM_WARN 1 thing needs your attention$RESET"
 else
-    verdict="$WARN$BOLD$SYM_WARN $warnings things need your attention$RESET"
+    verdict="$WARN$BOLD$SYM_WARN $CARD_WARNINGS things need your attention$RESET"
 fi
 beside small "$BOLD$(os_pretty_name)$RESET" "$DIM$build$RESET" "$verdict"
 printf '\n'
-print_rows
-((warnings == 0))
+card_print
+((CARD_WARNINGS == 0))

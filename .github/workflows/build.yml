@@ -66,6 +66,8 @@ jobs:
         run: |
           bash tests/install-nvidia-kernel.sh
           python3 tests/check-nvidia-kernel.py
+      - name: Test the anti-cheat check
+        run: python3 tests/check-anticheat.py
       - name: Test the Plasma version check
         run: python3 tests/plasma-versions.py
       - name: Test COSMIC Terminal's defaults

@@ -1,0 +1,816 @@
+#!/usr/bin/bash
+# monolith check-anticheat: does this computer have what Easy Anti-Cheat's
+# new Linux support asks for? Epic calls it EAC Linux v2, Fortnite is the
+# first game that uses it, and a game only starts where everything is in
+# place. Epic gives the list and the kernel arguments in its setup steps:
+#   https://www.easy.ac/support/articles#linux-setup
+# The checks follow Bazzite's `ujust check-anticheat`, and run without root.
+#
+# On its own it reads and changes nothing. --set-kargs and --unset-kargs add
+# or remove the kernel arguments for the next restart, after asking.
+#
+# It is a report and no more: Easy Anti-Cheat looks for itself, so passing
+# here doesn't promise that a game starts.
+#
+# Tests point these at stand-ins, like MONOLITH_SYSFS and MONOLITH_PROC in
+# common.sh:
+#   MONOLITH_MODULES   /usr/lib/modules
+#   MONOLITH_BOOT      /boot
+#   MONOLITH_OLD_KEY   Monolith's own Secure Boot key (DER), which no build
+#                      uses any more
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/common.sh"
+
+MODULES_DIR="${MONOLITH_MODULES:-/usr/lib/modules}"
+BOOT_DIR="${MONOLITH_BOOT:-/boot}"
+OLD_KEY="${MONOLITH_OLD_KEY:-/etc/pki/akmods/certs/akmods-monolith.der}"
+STEPS_URL="https://www.easy.ac/support/articles#linux-setup"
+# The kernel arguments in Epic's setup steps, the same four for every
+# distribution. Easy Anti-Cheat wants them asked for on the kernel's command
+# line: a kernel that does the same by itself, as Fedora's does with lockdown
+# under Secure Boot, doesn't count.
+EAC_KARGS=(lockdown=integrity iommu.passthrough=0 intel_iommu=on sysctl.kernel.kexec_load_disabled=1)
+# Arguments that ask for the opposite. --set-kargs takes them out.
+CONFLICTING_KARGS=(iommu=pt iommu.passthrough=1 amd_iommu=pt lockdown=confidentiality)
+# These are usually there because a computer has trouble with its IOMMU on,
+# so --set-kargs leaves them alone and stops.
+IOMMU_OFF_KARGS=(iommu=off amd_iommu=off intel_iommu=off)
+# The keys Easy Anti-Cheat calls well-known: whose key it is, and the name its
+# certificates carry. A name proves nothing, and doesn't have to here.
+WELL_KNOWN=(
+    "Fedora=Fedora Secure Boot CA"
+    "Universal Blue=Universal Blue"
+    "Canonical=Canonical Ltd\\. Master Certificate Authority"
+    "Debian=Debian Secure Boot CA"
+    "openSUSE=openSUSE Secure Boot CA"
+    "SUSE=SUSE Linux Enterprise Secure Boot CA"
+    "Rocky Linux=Rocky Linux Secure Boot Root CA"
+    "AlmaLinux=AlmaLinux Secure Boot CA"
+    "Microsoft=Microsoft (Corporation )?UEFI CA"
+)
+
+usage() {
+    cat <<'EOF'
+Usage: monolith check-anticheat [--set-kargs | --unset-kargs]
+
+Checks this computer against what Easy Anti-Cheat's new Linux support, which
+Fortnite uses, asks for before a game starts: Secure Boot with only keys it
+knows, a TPM 2.0, a signed kernel and kernel modules, and four kernel
+arguments. It says how to fix what's missing, and on its own it changes
+nothing.
+
+  --set-kargs    Set the kernel arguments, after asking. They take effect
+                 at your next restart.
+  --unset-kargs  Take them out again.
+
+It can't promise that a game starts: Easy Anti-Cheat looks for itself.
+EOF
+}
+
+action=""
+case "${1-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "" | --set-kargs | --unset-kargs) action="${1-}" ;;
+    *) die "monolith check-anticheat takes --set-kargs, --unset-kargs or nothing, not '$1'." ;;
+esac
+(($# <= 1)) || die "monolith check-anticheat takes one option at most."
+
+# first_line FILE: its first line, or nothing when it can't be read.
+first_line() {
+    local line=""
+    { read -r line <"$1"; } 2>/dev/null || true
+    printf '%s\n' "$line"
+}
+
+# listed NAME...: the names with commas, four at most and how many more.
+listed() {
+    local text
+    text="$(printf '%s, ' "${@:1:4}")"
+    text="${text%, }"
+    (($# <= 4)) || text+=" and $(($# - 4)) more"
+    printf '%s\n' "$text"
+}
+
+# wrap WIDTH TEXT: TEXT as lines of at most WIDTH characters.
+wrap() {
+    fold -s -w "$1" <<<"$2" | sed 's/ $//'
+}
+
+# well_known NAMES: whose key do these certificate names belong to? Sets
+# WELL_KNOWN_NAME, and fails for a key Easy Anti-Cheat doesn't know.
+WELL_KNOWN_NAME=""
+well_known() {
+    local entry
+    for entry in "${WELL_KNOWN[@]}"; do
+        if [[ $1 =~ ${entry#*=} ]]; then
+            WELL_KNOWN_NAME="${entry%%=*}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# certificate_names DER: a certificate's subject and issuer, a line each.
+certificate_names() {
+    openssl x509 -inform DER -in "$1" -noout -subject -issuer -nameopt RFC2253 2>/dev/null || true
+}
+
+# common_name NAME: the name (CN) in a subject or an issuer.
+common_name() {
+    local name='(^|[,+])CN=(([^,+\\]|\\.)*)'
+    if [[ $1 =~ $name ]]; then
+        printf '%s\n' "${BASH_REMATCH[2]//\\/}"
+    fi
+}
+
+# efi_certificates FILE: the certificates in the signatures of an EFI program,
+# which a kernel is: one a line, as the SHA-256 of the certificate, its
+# subject and its issuer, separated by tabs. A signature that names nobody
+# gives a line of dashes, and a file that isn't signed gives nothing. Fails
+# when FILE isn't an EFI program.
+#
+# This reads who signed. It doesn't check the signature: with Secure Boot on,
+# shim did that before the kernel started.
+efi_certificates() {
+    python3 -B - "$1" <<'EOF'
+import hashlib
+import re
+import ssl
+import struct
+import subprocess
+import sys
+
+
+def signatures(blob):
+    """The signature blocks in the certificate table, or None when the file
+    isn't an EFI program."""
+    if blob[:2] != b"MZ" or len(blob) < 0x40:
+        return None
+    pe = struct.unpack_from("<I", blob, 0x3C)[0]
+    if blob[pe:pe + 4] != b"PE\0\0":
+        return None
+    optional = pe + 24
+    # Where the data directories start, in 32-bit and 64-bit programs.
+    start = {0x10B: 96, 0x20B: 112}.get(struct.unpack_from("<H", blob, optional)[0])
+    if start is None:
+        return None
+    directories = optional + start
+    if struct.unpack_from("<I", blob, directories - 4)[0] < 5:
+        return []
+    # The fifth directory is the certificate table. Its first number is an
+    # offset in the file, not an address in memory like the others'.
+    offset, size = struct.unpack_from("<II", blob, directories + 4 * 8)
+    found, end = [], offset + size
+    while size and offset + 8 <= end:
+        length, _revision, kind = struct.unpack_from("<IHH", blob, offset)
+        if length < 8:
+            break
+        if kind == 2:
+            found.append(blob[offset + 8:offset + length])
+        offset += (length + 7) & ~7
+    return found
+
+
+def openssl(*arguments, data):
+    return subprocess.run(["openssl", *arguments], input=data, capture_output=True).stdout
+
+
+try:
+    with open(sys.argv[1], "rb") as handle:
+        found = signatures(handle.read())
+except (OSError, struct.error):
+    found = None
+if found is None:
+    sys.exit(3)
+for signature in found:
+    listed = openssl("pkcs7", "-inform", "DER", "-print_certs", data=signature).decode(errors="replace")
+    blocks = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", listed, re.S)
+    for block in blocks:
+        names = openssl("x509", "-noout", "-subject", "-issuer", "-nameopt", "RFC2253", data=block.encode())
+        fields = dict(line.split("=", 1) for line in names.decode(errors="replace").splitlines() if "=" in line)
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(block)).hexdigest()
+        # A dash for a name that's empty: the reader would skip an empty field.
+        print(digest, fields.get("subject") or "-", fields.get("issuer") or "-", sep="\t")
+    if not blocks:
+        print("-", "-", "-", sep="\t")
+EOF
+}
+
+# signs CERTIFICATES SHA SUBJECT: is the key with that SHA-256 and subject
+# among the certificates of a signature (efi_certificates' lines), or did it
+# issue one of them?
+signs() {
+    local sha subject issuer
+    while IFS=$'\t' read -r sha subject issuer; do
+        [[ -n $sha ]] || continue
+        if [[ $sha == "$2" ]] || [[ -n $3 && ($subject == "$3" || $issuer == "$3") ]]; then
+            return 0
+        fi
+    done <<<"$1"
+    return 1
+}
+
+# secure_boot_state: on, off, unchecked (on, but shim was told to stop
+# checking signatures, and the kernel then treats it as off) or none.
+secure_boot_state() {
+    local answer
+    answer="$(mokutil --sb-state 2>&1 || true)"
+    case "$answer" in
+        *"SecureBoot enabled"*"validation is disabled"*) echo unchecked ;;
+        *"SecureBoot enabled"*) echo on ;;
+        *"SecureBoot disabled"*) echo off ;;
+        *) echo none ;;
+    esac
+}
+
+CMDLINE=()
+read -r -a CMDLINE < <(first_line "$MONOLITH_PROC/cmdline") || true
+# has_karg ARGUMENT: was this boot started with it?
+has_karg() {
+    local arg
+    for arg in "${CMDLINE[@]}"; do
+        [[ $arg != "$1" ]] || return 0
+    done
+    return 1
+}
+
+# The kernel arguments of the next restart, as rpm-ostree has them. They
+# differ from this boot's while a change waits for a restart.
+NEXT=()
+NEXT_KNOWN=no
+load_next_kargs() {
+    local line
+    line="$(timeout 30 rpm-ostree kargs 2>/dev/null)" || return 1
+    read -r -a NEXT <<<"$line" || true
+    NEXT_KNOWN=yes
+}
+# next_has ARGUMENT: will the next restart have it?
+next_has() {
+    local arg
+    for arg in "${NEXT[@]}"; do
+        [[ $arg != "$1" ]] || return 0
+    done
+    return 1
+}
+# waits ARGUMENT: is it set for the next restart, but not for this boot?
+waits() {
+    [[ $NEXT_KNOWN == yes ]] && next_has "$1" && ! has_karg "$1"
+}
+
+# What this computer runs.
+edition=""
+if load_image_info; then
+    edition="$IMAGE_EDITION"
+fi
+key_file="$(edition_key "$edition")"
+# Does the kernel need a key of its own before Secure Boot lets it start and
+# before the kernel trusts its modules? The NVIDIA editions' does. An image
+# that isn't Monolith's is treated the same: there's no telling what it runs.
+needs_key=yes
+[[ -n $key_file || -z $edition ]] || needs_key=no
+secure_boot="$(secure_boot_state)"
+# Valve's devices, by the product names Bazzite's check stops on (its
+# valve-hardware script): the Steam Deck's two models and the Steam Machine.
+valve=no
+case "$(first_line "$MONOLITH_SYSFS/class/dmi/id/product_name")" in
+    Jupiter | Galileo | Fremont) valve=yes ;;
+esac
+kernel="$(first_line "$MONOLITH_PROC/sys/kernel/osrelease")"
+vmlinuz="$MODULES_DIR/$kernel/vmlinuz"
+tainted="$(first_line "$MONOLITH_PROC/sys/kernel/tainted")"
+[[ $tainted =~ ^[0-9]+$ ]] || tainted=""
+lockdown="$(sed -n 's/.*\[\(.*\)\].*/\1/p' "$MONOLITH_SYSFS/kernel/security/lockdown" 2>/dev/null || true)"
+
+# The kernel modules that are loaded. The kernel marks one it loaded without
+# a signature it trusts with an E.
+loaded=()
+unsigned=()
+if [[ -r $MONOLITH_PROC/modules ]]; then
+    while read -r module _; do
+        loaded+=("$module")
+        taint=""
+        { read -r taint <"$MONOLITH_SYSFS/module/$module/taint"; } 2>/dev/null || true
+        [[ $taint != *E* ]] || unsigned+=("$module")
+    done <"$MONOLITH_PROC/modules"
+fi
+# It also remembers that it loaded one, in bit 13 of its taint flags.
+unsigned_loaded=no
+if ((${#unsigned[@]})) || { [[ -n $tainted ]] && ((tainted & 8192)); }; then
+    unsigned_loaded=yes
+fi
+
+load_next_kargs || true
+
+# set_kargs_blocker: why --set-kargs can't run on this computer, if anything.
+# Sets BLOCKER to a line for the report and BLOCKER_DETAIL to the whole story.
+BLOCKER=""
+BLOCKER_DETAIL=""
+set_kargs_blocker() {
+    local arg off=()
+    BLOCKER="" BLOCKER_DETAIL=""
+    for arg in "${IOMMU_OFF_KARGS[@]}"; do
+        # The next restart's arguments count, and this boot's when rpm-ostree
+        # doesn't say.
+        if next_has "$arg" || { [[ $NEXT_KNOWN == no ]] && has_karg "$arg"; }; then
+            off+=("$arg")
+        fi
+    done
+    if [[ $valve == yes ]]; then
+        BLOCKER="They aren't for this device."
+        BLOCKER_DETAIL="This is a Valve device. Its firmware doesn't fully support Secure Boot yet, which Easy Anti-Cheat needs."
+    elif [[ $secure_boot == none ]]; then
+        BLOCKER="They only help on a computer with Secure Boot."
+        BLOCKER_DETAIL="This computer has no Secure Boot, which Easy Anti-Cheat needs."
+    elif [[ $secure_boot != on && $needs_key == yes ]]; then
+        # Linux, security/integrity/platform_certs/load_uefi.c: "the MOK/MOKx
+        # can not be trusted when secure boot is disabled".
+        BLOCKER="They can be set once Secure Boot is on."
+        if [[ -n $key_file ]]; then
+            BLOCKER_DETAIL="Secure Boot is off. With it off the kernel doesn't trust the key your NVIDIA driver is signed with, and lockdown would keep the driver from loading."
+        else
+            BLOCKER_DETAIL="Secure Boot is off. With it off the kernel trusts no key enrolled on this computer, and lockdown would keep kernel modules signed with one from loading."
+        fi
+        BLOCKER_DETAIL+=" Turn Secure Boot on first, which monolith check-anticheat explains, then run this again."
+    elif [[ $unsigned_loaded == yes ]]; then
+        BLOCKER="They can be set once no unsigned kernel module is loaded."
+        BLOCKER_DETAIL="A kernel module without a signature was loaded since this computer started${unsigned[*]:+ (${unsigned[*]})}, and lockdown would keep it from loading. Remove it and restart, then run this again."
+    elif ((${#off[@]})); then
+        BLOCKER="They can be set once the IOMMU isn't turned off."
+        BLOCKER_DETAIL="The IOMMU is turned off with ${off[*]}. That is usually there because a computer has trouble with it on, so this leaves it alone. If yours doesn't, take it out and run this again:"
+        BLOCKER_DETAIL="$(wrap 80 "$BLOCKER_DETAIL")"$'\n'"  rpm-ostree kargs$(printf ' --delete-if-present=%s' "${off[@]}")"
+    fi
+    [[ -z $BLOCKER ]] || BLOCKER_DETAIL="$(wrap 80 "$BLOCKER_DETAIL")"$'\n'"Nothing changed."
+    [[ -z $BLOCKER ]]
+}
+
+# change_kargs: --set-kargs and --unset-kargs. rpm-ostree makes the change for
+# the next restart and asks for the password itself.
+change_kargs() {
+    local arg fix=() adding=() removing=() kept=() vfio=no pending=no
+    [[ $NEXT_KNOWN == yes ]] ||
+        die "rpm-ostree didn't say which kernel arguments are set. Nothing changed."
+    for arg in "${EAC_KARGS[@]}"; do
+        if waits "$arg"; then
+            pending=yes
+        fi
+    done
+    if [[ $action == --unset-kargs ]]; then
+        for arg in "${NEXT[@]}"; do
+            if [[ $arg == rd.driver.pre=vfio-pci || $arg == vfio-pci.ids=* || $arg == vfio_pci.ids=* ]]; then
+                vfio=yes
+            fi
+        done
+        for arg in "${EAC_KARGS[@]}"; do
+            next_has "$arg" || continue
+            # Handing a device to a virtual machine needs the IOMMU on.
+            if [[ $vfio == yes && $arg == intel_iommu=on ]]; then
+                kept+=("$arg")
+            else
+                removing+=("$arg")
+                fix+=("--delete-if-present=$arg")
+            fi
+        done
+        if ((${#fix[@]} == 0)); then
+            echo "None of Easy Anti-Cheat's kernel arguments are set."
+            return 0
+        fi
+        echo "This takes out the kernel arguments Easy Anti-Cheat asks for:"
+        printf '  %s\n' "${removing[@]}"
+        if ((${#kept[@]})); then
+            printf '%s stays, because this computer hands devices to virtual machines.\n' "${kept[*]}"
+        fi
+        echo "Fortnite won't start without them."
+        ask "Take them out for your next restart?" || { echo "Nothing changed."; return 0; }
+        rpm-ostree kargs "${fix[@]}" || die "rpm-ostree couldn't change the kernel arguments. Nothing changed."
+        printf '\nDone. Restart to use the change.\n'
+        return 0
+    fi
+
+    set_kargs_blocker || die "$BLOCKER_DETAIL"
+    for arg in "${CONFLICTING_KARGS[@]}"; do
+        if next_has "$arg"; then
+            removing+=("$arg")
+            fix+=("--delete-if-present=$arg")
+        fi
+    done
+    for arg in "${EAC_KARGS[@]}"; do
+        if ! next_has "$arg"; then
+            adding+=("$arg")
+            fix+=("--append-if-missing=$arg")
+        fi
+    done
+    if ((${#fix[@]} == 0)); then
+        if [[ $pending == yes ]]; then
+            echo "Easy Anti-Cheat's kernel arguments are already set. Restart to use them."
+        else
+            echo "Easy Anti-Cheat's kernel arguments are already set."
+        fi
+        return 0
+    fi
+    if ((${#adding[@]})); then
+        echo "This sets the kernel arguments Easy Anti-Cheat asks for:"
+        printf '  %s\n' "${adding[@]}"
+    fi
+    if ((${#removing[@]})); then
+        echo "This takes out kernel arguments that ask for the opposite:"
+        printf '  %s\n' "${removing[@]}"
+    fi
+    if [[ $lockdown != integrity && " ${adding[*]} " == *" lockdown=integrity "* ]]; then
+        echo "Lockdown turns off hibernation and keeps kernel modules without a signature"
+        echo "from loading. It also stops tools that write to memory or to CPU registers,"
+        echo "such as undervolting tools and some fan controls."
+    fi
+    ask "Make the change for your next restart?" || { echo "Nothing changed."; return 0; }
+    rpm-ostree kargs "${fix[@]}" || die "rpm-ostree couldn't change the kernel arguments. Nothing changed."
+    printf '\nDone. Restart, then run monolith check-anticheat to check again.\n'
+    printf "If Monolith doesn't start after that, pick the previous entry in the boot menu\n"
+    printf 'and run monolith check-anticheat --unset-kargs.\n'
+}
+
+if [[ -n $action ]]; then
+    change_kargs
+    exit 0
+fi
+
+monolith_columns
+
+# note TEXT [COMMAND]: add TEXT to the lines under the next row, wrapped to
+# fit there, with COMMAND below it. row LEVEL KEY VALUE then makes the row
+# with what was gathered.
+NOTES=()
+note() {
+    local line width=$((MONOLITH_COLUMNS - 18))
+    ((width >= 30 && width <= 62)) || width=62
+    while IFS= read -r line; do
+        NOTES+=("$line" "")
+    done < <(wrap "$width" "$1")
+    [[ -z ${2-} ]] || NOTES[-1]="$2"
+}
+row() {
+    card_row "$@" "${NOTES[@]}"
+    NOTES=()
+}
+
+# disk_note: a disk that unlocks with the TPM is tied to Secure Boot's state
+# and to the keys it trusts (luks-enable-tpm2-autounlock binds registers 7
+# and 14), so it asks for its password once either has changed.
+disk_note() {
+    local arg
+    for arg in "${CMDLINE[@]}"; do
+        [[ $arg == rd.luks.uuid=* ]] || continue
+        note "If your disk unlocks with the TPM, it asks for its password after this. Type it, then set the unlocking up again:" \
+            "monolith setup-luks-tpm-unlock"
+        return 0
+    done
+}
+
+# finish: print the card and stop. It ends well only when nothing is left to
+# fix.
+finish() {
+    local verdict
+    if ((CARD_WARNINGS == 0 && CARD_WAITING == 0)); then
+        verdict="$GOOD$SYM_OK This computer has everything it asks for$RESET"
+    elif ((CARD_WARNINGS == 0)); then
+        verdict="$ACCENT$SYM_UP Restart to finish setting it up$RESET"
+    elif ((CARD_WARNINGS == 1)); then
+        verdict="$WARN$BOLD$SYM_WARN 1 thing to fix$RESET"
+    else
+        verdict="$WARN$BOLD$SYM_WARN $CARD_WARNINGS things to fix$RESET"
+    fi
+    beside small "${BOLD}Easy Anti-Cheat$RESET" \
+        "${DIM}What Fortnite's anti-cheat asks of a Linux computer$RESET" "$verdict"
+    printf '\n'
+    card_print
+    printf "\n  %sEpic's setup steps: %s%s\n" "$DIM" "$STEPS_URL" "$RESET"
+    ((CARD_WARNINGS == 0)) || exit 1
+    exit 0
+}
+
+if [[ $valve == yes ]]; then
+    note "Its firmware doesn't fully support Secure Boot yet, which Easy Anti-Cheat needs. Leave it off: turning it on can stop the device from starting."
+    row warn Hardware "a Valve device"
+    finish
+fi
+
+# Secure Boot.
+case "$secure_boot" in
+    on) row ok "Secure Boot" "on" ;;
+    unchecked)
+        note "Have it check them again, then restart:" "sudo mokutil --enable-validation"
+        row warn "Secure Boot" "on, but shim doesn't check signatures"
+        ;;
+    off)
+        value="off"
+        firmware="It's a switch in your computer's firmware setup:"
+        if [[ -z $edition ]]; then
+            note "Turn it on once it trusts the key your kernel is signed with."
+        elif [[ -n $key_file ]]; then
+            case "$(key_state "$key_file")" in
+                enrolled) note "Universal Blue's key is enrolled, so you can turn it on." ;;
+                pending)
+                    value="off; Universal Blue's key waits to be enrolled"
+                    note "Restart, choose Enroll MOK, and type the password $MONOLITH_MOK_PASSWORD."
+                    firmware="Then turn Secure Boot on in the firmware setup:"
+                    ;;
+                *)
+                    note "Have it trust Universal Blue's key first, or Monolith won't start with Secure Boot on:" \
+                        "monolith enroll-secure-boot-key"
+                    firmware=""
+                    ;;
+            esac
+        fi
+        [[ -z $firmware ]] || note "$firmware" "monolith bios"
+        disk_note
+        row warn "Secure Boot" "$value"
+        ;;
+    *)
+        note "Easy Anti-Cheat needs a computer that starts with Secure Boot."
+        row warn "Secure Boot" "not available on this computer"
+        ;;
+esac
+
+# The kernel that's running, and who signed it.
+kernel_certs=""
+kernel_state=missing
+if [[ -n $kernel && -r $vmlinuz ]]; then
+    if kernel_certs="$(efi_certificates "$vmlinuz" 2>/dev/null)"; then
+        kernel_state=unsigned
+        [[ -z $kernel_certs ]] || kernel_state=signed
+    else
+        kernel_state=unreadable
+    fi
+fi
+
+# The keys Secure Boot trusts on top of the firmware's own: the MOK list,
+# which also holds the key shim itself brings. Easy Anti-Cheat wants every
+# one of them to be well-known.
+if [[ $secure_boot != none ]]; then
+    mok_dir="$(mktemp -d)"
+    trap 'rm -rf -- "$mok_dir"' EXIT
+    unknown_keys=()
+    keys_read=yes
+    # mokutil ends well when no key is enrolled, and badly only when it
+    # can't read them. It writes MOK-0001.der and so on where it is run.
+    (cd "$mok_dir" && mokutil --export >/dev/null 2>&1) || keys_read=no
+    for der in "$mok_dir"/MOK-*.der; do
+        [[ -e $der ]] || continue
+        well_known "$(certificate_names "$der")" || unknown_keys+=("$der")
+    done
+    if [[ $keys_read == no ]]; then
+        row warn Keys "couldn't read the keys Secure Boot trusts"
+    elif ((${#unknown_keys[@]} == 0)); then
+        row ok Keys "only ones Easy Anti-Cheat knows"
+    else
+        # A key only goes when nothing needs it: not the running kernel, not a
+        # kernel module in use (modinfo names a module's signer by the issuer
+        # of its certificate), and not another build installed here. ostree
+        # keeps each build's kernel as /boot/ostree/NAME/vmlinuz-VERSION.
+        declare -A signed_by=()
+        for module in "${loaded[@]}"; do
+            signer="$(modinfo -F signer "$module" 2>/dev/null || true)"
+            [[ -z $signer ]] || signed_by[$signer]+=" $module"
+        done
+        running=""
+        [[ $kernel_state == missing ]] || running="$(sha256sum <"$vmlinuz")"
+        other_kernels=unknown
+        other_certs=""
+        for file in "$BOOT_DIR"/ostree/*/vmlinuz-*; do
+            [[ -r $file ]] || continue
+            other_kernels=known
+            [[ $(sha256sum <"$file") != "$running" ]] || continue
+            other_certs+="$(efi_certificates "$file" 2>/dev/null || true)"$'\n'
+        done
+        old_key=""
+        [[ ! -r $OLD_KEY ]] || old_key="$(sha256sum <"$OLD_KEY")"
+        deleting=no
+        for der in "${unknown_keys[@]}"; do
+            names="$(certificate_names "$der")"
+            if [[ -z $names ]]; then
+                note "One of them couldn't be read, so it's unclear what needs it."
+                continue
+            fi
+            subject="$(sed -n 's/^subject=//p' <<<"$names")"
+            name="$(common_name "$subject")"
+            issuer="$(common_name "$(sed -n 's/^issuer=//p' <<<"$names")")"
+            sha="$(sha256sum <"$der")"
+            if [[ $sha == "$old_key" ]]; then
+                Label="Monolith's old key" label="Monolith's old key"
+                delete="sudo mokutil --delete $OLD_KEY"
+            else
+                Label="The key '$name'" label="the key '$name'"
+                [[ -n $name ]] || Label="A key without a name" label="a key without a name"
+                delete="mokutil --export && sudo mokutil --delete ${der##*/}"
+            fi
+            modules=""
+            [[ -z $name ]] || modules="${signed_by[$name]-}"
+            [[ -z $issuer || $issuer == "$name" ]] || modules+="${signed_by[$issuer]-}"
+            if [[ $kernel_state == missing || $kernel_state == unreadable ]]; then
+                note "$Label stays: the running kernel couldn't be read."
+            elif signs "$kernel_certs" "${sha%% *}" "$subject"; then
+                note "$Label signs the running kernel, so it stays."
+            elif [[ -n $modules ]]; then
+                read -r -a users <<<"$modules"
+                note "$Label signs kernel modules in use, so it stays: $(listed "${users[@]}")."
+            elif signs "$other_certs" "${sha%% *}" "$subject"; then
+                note "Only another build installed here needs $label. Once you won't start that build again:" "$delete"
+                deleting=yes
+            elif [[ $other_kernels == unknown ]]; then
+                note "Nothing that's running needs $label. An older build installed here may still start with it. If not:" "$delete"
+                deleting=yes
+            elif [[ $sha == "$old_key" ]]; then
+                note "No build installed here needs $label:" "$delete"
+                deleting=yes
+            else
+                note "Monolith's kernels and the kernel modules in use don't need $label. If nothing else here starts with it:" "$delete"
+                deleting=yes
+            fi
+        done
+        if [[ $deleting == yes ]]; then
+            note "mokutil asks you to pick a password. At your next restart, choose Delete MOK and type it."
+            disk_note
+        fi
+        if ((${#unknown_keys[@]} == 1)); then
+            row warn Keys "1 that Easy Anti-Cheat doesn't know"
+        else
+            row warn Keys "${#unknown_keys[@]} that Easy Anti-Cheat doesn't know"
+        fi
+    fi
+fi
+
+# The TPM, and what was written into it while this computer started. The
+# firmware and the boot loader write what they start into the TPM's registers
+# and into a log: GRUB into registers 8 and 9, systemd-boot into 11 and 12.
+# A register nobody wrote to is all zeros.
+tpm="$(first_line "$MONOLITH_SYSFS/class/tpm/tpm0/tpm_version_major")"
+if [[ $tpm == 2 ]]; then
+    row ok TPM "2.0"
+elif [[ -e $MONOLITH_SYSFS/class/tpm/tpm0 ]]; then
+    row warn TPM "found, but it isn't version 2.0"
+else
+    note "Turn it on in the firmware setup, where it's often called fTPM, PTT or Security Device:" "monolith bios"
+    row warn TPM "none found"
+fi
+if [[ $tpm != 2 ]]; then
+    row note "Measured boot" "needs the TPM"
+elif [[ ! -e $MONOLITH_SYSFS/kernel/security/tpm0/binary_bios_measurements ]]; then
+    row warn "Measured boot" "the firmware didn't record this start in the TPM"
+else
+    loader=unknown
+    for register in "$MONOLITH_SYSFS"/class/tpm/tpm0/pcr-*/{8,9,11,12}; do
+        value="$(first_line "$register")"
+        [[ -n $value ]] || continue
+        [[ $loader == yes ]] || loader=no
+        [[ $value != *[!0]* ]] || loader=yes
+    done
+    case "$loader" in
+        yes) row ok "Measured boot" "recorded by the firmware and the boot loader" ;;
+        no) row warn "Measured boot" "recorded by the firmware, not by the boot loader" ;;
+        *) row note "Measured boot" "recorded by the firmware; the rest couldn't be read" ;;
+    esac
+fi
+
+case "$kernel_state" in
+    missing) row warn Kernel "couldn't find the running kernel's file" ;;
+    unreadable) row warn Kernel "$kernel isn't a kernel Secure Boot can check" ;;
+    unsigned) row warn Kernel "$kernel isn't signed" ;;
+    signed)
+        signer=""
+        first=""
+        while IFS=$'\t' read -r _ subject issuer; do
+            [[ -n $first ]] || first="$(common_name "$subject")"
+            if well_known "$subject $issuer"; then
+                signer="$WELL_KNOWN_NAME"
+                break
+            fi
+        done <<<"$kernel_certs"
+        if [[ -n $signer ]]; then
+            row ok Kernel "$kernel, signed by $signer"
+        else
+            if [[ -n $first ]]; then
+                note "Easy Anti-Cheat doesn't know the key '$first'."
+            else
+                note "Easy Anti-Cheat doesn't know the key, which carries no name."
+            fi
+            row warn Kernel "$kernel, signed with an unknown key"
+        fi
+        ;;
+esac
+
+if [[ $secure_boot != on && $needs_key == yes ]]; then
+    row note Modules "checked once Secure Boot is on"
+elif ((${#unsigned[@]} == 1)); then
+    note "${unsigned[0]}"
+    row warn Modules "1 loaded without a signature"
+elif ((${#unsigned[@]})); then
+    note "$(listed "${unsigned[@]}")"
+    row warn Modules "${#unsigned[@]} loaded without a signature"
+elif [[ -z $tainted ]]; then
+    row note Modules "couldn't be checked"
+elif ((tainted & 8192)); then
+    note "A restart clears that, unless it loads again."
+    row warn Modules "one without a signature was loaded since the start"
+else
+    row ok Modules "every loaded kernel module is signed"
+fi
+
+# The kernel arguments. One command sets them all, so only the first row that
+# needs them says how.
+kargs_said=no
+kargs_fix() {
+    [[ $kargs_said == no ]] || return 0
+    kargs_said=yes
+    if set_kargs_blocker; then
+        note "Set the kernel arguments Easy Anti-Cheat asks for:" "monolith check-anticheat --set-kargs"
+    else
+        note "$BLOCKER"
+    fi
+}
+restart="set for your next restart"
+
+iommu_off=()
+for arg in "${IOMMU_OFF_KARGS[@]}"; do
+    if has_karg "$arg"; then
+        iommu_off+=("$arg")
+    fi
+done
+passthrough=()
+for arg in iommu=pt iommu.passthrough=1 amd_iommu=pt; do
+    if has_karg "$arg"; then
+        passthrough+=("$arg")
+    fi
+done
+if ((${#iommu_off[@]})); then
+    note "That is usually there because a computer has trouble with it on. If yours doesn't, take it out:" \
+        "rpm-ostree kargs$(printf ' --delete-if-present=%s' "${iommu_off[@]}")"
+    row warn IOMMU "turned off with ${iommu_off[*]}"
+elif ! compgen -G "$MONOLITH_SYSFS/class/iommu/*" >/dev/null; then
+    if grep -q GenuineIntel "$MONOLITH_PROC/cpuinfo" 2>/dev/null; then
+        note "Turn on VT-d in the firmware setup:" "monolith bios"
+    else
+        note "Turn on the IOMMU (AMD-Vi) in the firmware setup:" "monolith bios"
+    fi
+    row warn IOMMU "off"
+elif ((${#passthrough[@]} == 0)) && has_karg iommu.passthrough=0 && has_karg intel_iommu=on; then
+    row ok IOMMU "on, passthrough off"
+elif [[ $NEXT_KNOWN == yes ]] && next_has iommu.passthrough=0 && next_has intel_iommu=on &&
+    ! next_has iommu=pt && ! next_has iommu.passthrough=1 && ! next_has amd_iommu=pt; then
+    row wait IOMMU "$restart"
+elif ((${#passthrough[@]})); then
+    kargs_fix
+    row warn IOMMU "passthrough is on (${passthrough[*]})"
+else
+    kargs_fix
+    row warn IOMMU "on, but not asked for with kernel arguments"
+fi
+
+if [[ $lockdown == integrity ]] && has_karg lockdown=integrity; then
+    row ok Lockdown "integrity"
+elif waits lockdown=integrity && ! next_has lockdown=confidentiality; then
+    row wait Lockdown "$restart"
+elif [[ $lockdown == integrity ]]; then
+    kargs_fix
+    row warn Lockdown "integrity, but not asked for with a kernel argument"
+elif [[ $lockdown == confidentiality ]]; then
+    kargs_fix
+    row warn Lockdown "confidentiality, and Easy Anti-Cheat wants integrity"
+elif has_karg lockdown=integrity; then
+    note "This kernel can't lock down, which only another kernel can fix."
+    row warn Lockdown "off, though it was asked for"
+else
+    kargs_fix
+    row warn Lockdown "off"
+fi
+
+kexec="$(first_line "$MONOLITH_PROC/sys/kernel/kexec_load_disabled")"
+if [[ -z $kexec ]]; then
+    row warn Kexec "this kernel can't turn it off"
+elif [[ $kexec == 1 ]] && has_karg sysctl.kernel.kexec_load_disabled=1; then
+    row ok Kexec "off"
+elif waits sysctl.kernel.kexec_load_disabled=1; then
+    row wait Kexec "$restart"
+elif [[ $kexec == 1 ]]; then
+    kargs_fix
+    row warn Kexec "off, but not asked for with a kernel argument"
+else
+    kargs_fix
+    row warn Kexec "on"
+fi
+
+lsms="$(first_line "$MONOLITH_SYSFS/kernel/security/lsm")"
+if [[ ,$lsms, == *,bpf,* ]]; then
+    row ok "BPF LSM" "active"
+elif [[ -z $lsms ]]; then
+    row note "BPF LSM" "couldn't be checked"
+elif [[ " ${CMDLINE[*]} " == *" lsm="* ]]; then
+    note "Your lsm= kernel argument leaves bpf out. Add bpf to its list."
+    row warn "BPF LSM" "not active"
+else
+    note "This kernel leaves it out, which only another kernel can fix."
+    row warn "BPF LSM" "not active"
+fi
+
+finish

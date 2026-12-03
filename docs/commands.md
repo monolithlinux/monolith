@@ -142,6 +142,17 @@ build is waiting for a restart, Secure Boot, your graphics driver, when you last
 updated everything, and the CPU scheduler. If anything needs your attention, it
 says so and tells you how to fix it.
 
+`monolith check-anticheat` goes through what Easy Anti-Cheat's new Linux
+support, which Fortnite uses, asks of a computer before a game starts: Secure
+Boot with only keys it knows, a TPM, a signed kernel and kernel modules, and
+four kernel arguments. It tells you how to fix what's missing and changes
+nothing on its own.
+`monolith check-anticheat --set-kargs` sets the kernel arguments for your next
+restart, after asking, and `--unset-kargs` takes them out again. A pass means
+your computer has what [Epic's setup steps](https://www.easy.ac/support/articles#linux-setup)
+ask for. Easy Anti-Cheat does its own checking when a game starts, so it isn't a
+promise.
+
 `monolith clean-system` frees up space by removing unused container images,
 unused Flatpak runtimes and old builds. It asks before removing anything.
 

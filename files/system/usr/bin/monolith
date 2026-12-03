@@ -42,6 +42,7 @@ declare -A choices=(
     [rollback]="-=Go back to the build you had before;list=Show the builds you can go back to;latest=Return to the newest build and daily updates"
     [pr]="-=Show the pull requests you can try, and pick one;list=Show the pull requests you can try;latest=Return to the newest build and daily updates"
     [toggle-updates]="status=Show whether they're on;enable=Turn them on;disable=Turn them off"
+    [check-anticheat]="-=Check this computer;--set-kargs=Set the kernel arguments it asks for;--unset-kargs=Take those kernel arguments out again"
 )
 # The editions offered are the ones for this computer's desktop.
 choices[edition]="-=Show your edition"

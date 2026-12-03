@@ -28,6 +28,33 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-03-check-anticheat"
+date = 2026-12-03
+title = "monolith check-anticheat checks your computer for Fortnite"
+category = "Gaming"
+body = """
+Fortnite now runs on Linux, in beta, but its anti-cheat only lets it start on
+a computer with a list of things in place: Secure Boot with only keys Epic
+knows, a TPM, a signed kernel, and four kernel arguments.
+`monolith check-anticheat` goes through that list on your computer and says
+how to fix whatever is missing. On its own it changes nothing.
+
+The kernel arguments are the part every computer still needs.
+`monolith check-anticheat --set-kargs` sets them for your next restart, after
+asking, and `--unset-kargs` takes them out again. If you enrolled Monolith's
+old Secure Boot key, the check also tells you once nothing installed needs it
+any more, and how to delete it.
+
+A pass means your computer has what Epic's setup steps ask for. Easy
+Anti-Cheat does its own checking when a game starts, so it isn't a promise.
+"""
+note = "Don't have the command yet? Update Monolith and restart first."
+links = [
+  { label = "Epic's setup steps", url = "https://www.easy.ac/support/articles#linux-setup" },
+  { label = "The command, step by step", url = "https://github.com/monolithlinux/monolith/blob/main/docs/commands.md#checking-this-computer" },
+]
+
+[[announcements]]
 id = "2026-12-02-nvidia-bazzite-kernel"
 date = 2026-12-02
 title = "The NVIDIA editions now run the kernel Bazzite uses"
@@ -37,7 +64,8 @@ The KDE NVIDIA and COSMIC NVIDIA editions now run the kernel Bazzite uses in
 place of the CachyOS kernel, with NVIDIA's driver built for it. Both come
 ready-made from Universal Blue, signed with its key. Easy Anti-Cheat, which
 Fortnite uses, knows that key and doesn't know Monolith's own. As on the other
-editions, the kernel is only the first step for those games.
+editions, the kernel is only the first step for those games, and
+`monolith check-anticheat` shows what your computer still needs.
 
 With Secure Boot on, your computer has to trust Universal Blue's key before it
 can start the new build, so do this before you restart into the update.
@@ -72,8 +100,8 @@ up. The NVIDIA editions get the kernel Bazzite uses and have their own entry.
 The reason is anti-cheat. Easy Anti-Cheat's new Linux support, which Fortnite
 uses, only accepts a kernel signed with a key Epic knows. Fedora's is one of
 them and Monolith's own isn't. The kernel is the first step: those games also
-want Secure Boot, a TPM and a few settings that Monolith doesn't set up for you
-yet.
+want Secure Boot, a TPM and a few kernel settings. `monolith check-anticheat`
+shows what your computer still needs.
 
 With Secure Boot on, these two editions no longer need Monolith's key. If your
 disk unlocks by itself with the TPM, it may ask for its password again after

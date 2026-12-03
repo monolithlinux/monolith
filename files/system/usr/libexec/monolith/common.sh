@@ -2,8 +2,8 @@
 # The scripts that source this use its variables.
 # shellcheck disable=SC2034
 
-# Shared helpers for Monolith's system commands (status, scheduler, rollback,
-# pr, edition, report-bug). Sourced, not run.
+# Shared helpers for Monolith's system commands (status, check-anticheat,
+# scheduler, rollback, pr, edition, report-bug). Sourced, not run.
 #
 # Tests point these at stand-ins:
 #   MONOLITH_SYSFS       /sys
@@ -198,6 +198,58 @@ beside() {
             printf ' %s%s%*s   ' "$line" "$RESET" $((MARK_WIDTH - ${#plain})) ''
         fi
         printf '%s\n' "${lines[i]-}"
+    done
+}
+
+# The card `monolith status` and `monolith check-anticheat` print: one row for
+# each thing they looked at. Call monolith_columns before card_print.
+#
+# card_row LEVEL KEY VALUE [NOTE COMMAND]...: one row. LEVEL is ok, warn
+# (needs attention), wait (happens at the next restart) or note. Each NOTE and
+# COMMAND pair goes below the row; either can be empty.
+CARD_ROWS=()
+CARD_WARNINGS=0
+CARD_WAITING=0
+card_row() {
+    local entry="$1"$'\x1f'"$2"$'\x1f'"$3"
+    case "$1" in
+        warn) CARD_WARNINGS=$((CARD_WARNINGS + 1)) ;;
+        wait) CARD_WAITING=$((CARD_WAITING + 1)) ;;
+    esac
+    shift 3
+    while (($# >= 2)); do
+        entry+=$'\x1f'"$1"$'\x1e'"$2"
+        shift 2
+    done
+    CARD_ROWS+=("$entry")
+}
+
+# card_hint TEXT COLOR: a line under a row, lined up with the values, or
+# further left when it wouldn't fit there.
+card_hint() {
+    local indent=18
+    if ((indent + ${#1} > MONOLITH_COLUMNS && ${#1} + 4 <= MONOLITH_COLUMNS)); then
+        indent=4
+    fi
+    printf '%*s%s%s%s\n' "$indent" '' "$2" "$1" "$RESET"
+}
+
+card_print() {
+    local entry pair note command symbol color fields=()
+    for entry in "${CARD_ROWS[@]}"; do
+        IFS=$'\x1f' read -r -a fields <<<"$entry"
+        case "${fields[0]}" in
+            ok) symbol="$SYM_OK" color="$GOOD" ;;
+            warn) symbol="$SYM_WARN" color="$WARN$BOLD" ;;
+            wait) symbol="$SYM_UP" color="$ACCENT" ;;
+            *) symbol="$SYM_NOTE" color="$DIM" ;;
+        esac
+        printf '  %s%s%s %s%-13s%s %s\n' "$color" "$symbol" "$RESET" "$BOLD" "${fields[1]}" "$RESET" "${fields[2]}"
+        for pair in "${fields[@]:3}"; do
+            note="${pair%%$'\x1e'*}" command="${pair#*$'\x1e'}"
+            [[ -z $note ]] || card_hint "$note" "$DIM"
+            [[ -z $command ]] || card_hint "$SYM_TO $command" "$ACCENT"
+        done
     done
 }
 
