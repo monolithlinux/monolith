@@ -48,10 +48,13 @@ modules:
   - type: initramfs
 
   # Plymouth shows the startup screen from the initramfs: check that the
-  # theme, its plugin and a font got in. See the script.
+  # theme, its plugin and a font got in. And the initramfs must not name the
+  # base image's dated version, or every update downloads all of it again.
+  # See the scripts.
   - type: script
     scripts:
       - check-boot-splash.py
+      - check-initramfs-date.py
 
   - type: signing
 
