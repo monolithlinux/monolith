@@ -55,7 +55,9 @@ modules:
 
   - type: signing
 
-  # Last, after everything that writes files; see the script.
+  # Last, after everything that installs packages or writes files. The first
+  # script empties /etc/machine-id if an install script filled it in; see both.
   - type: script
     scripts:
+      - empty-machine-id.py
       - stabilize-layers.py

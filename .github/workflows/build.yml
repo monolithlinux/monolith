@@ -62,6 +62,8 @@ jobs:
         run: bash tests/pick-editions.sh
       - name: Test the Plasma version check
         run: python3 tests/plasma-versions.py
+      - name: Test the machine ID check
+        run: python3 tests/machine-id.py
       - name: Test COSMIC Terminal's defaults
         run: python3 tests/cosmic-terminal.py
       - name: Test the boot menu's large font
