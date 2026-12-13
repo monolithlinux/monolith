@@ -8,12 +8,20 @@ modules:
   # Plasma 6.8.2 while KWin stayed on 6.7.5, and the login screen never came
   # up. Fedora's kernel stays as it is, since the CachyOS kernel replaces it
   # below, and no new weak dependencies come in.
+  #
+  # The upgrade only takes everything when dnf has Fedora's current list of
+  # updates, and Fedora's mirrors lag behind its daily push by hours. So the
+  # first script has dnf fetch the list until it is the current one. The last
+  # line writes down what the upgrade left, for the check that every recipe
+  # runs after its last package change. See both scripts.
   - type: script
     snippets:
       - |
         set -euxo pipefail
+        "$CONFIG_DIRECTORY/scripts/wait-for-fedora-updates.py"
         dnf5 -y upgrade --setopt=install_weak_deps=False \
           --exclude=kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra
+        "$CONFIG_DIRECTORY/scripts/check-fedora-updates.py" --note
 
   - type: files
     files:
