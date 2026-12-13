@@ -100,14 +100,16 @@ SKIP = {"/proc", "/sys", "/dev", "/tmp", "/var", "/sysroot"}
 # placement, which may be the package's layer.
 RPMFILE_GHOST = 64
 
-# Packages built after this moment (2026-12-20 00:00 UTC) come out the same
+# TEST BUILD, NOT FOR MERGING: the date is moved back two weeks so that the
+# builders run this code on real packages. main has another date.
+# Packages built after this moment (2026-11-29 00:00 UTC) come out the same
 # whichever way they arrived; see "The two ways a package arrives" above. It
 # is also the time folders get from then on instead of the build's, in every
 # layer whose own time is later. The date lies after the day this went into
 # the image on purpose: every layer that existed then is older, so none of
 # them changed. Moving it changes every layer newer than the earlier of the
 # two dates, once.
-ROUTES_FROM = 1797724800
+ROUTES_FROM = 1795910400
 
 # The image's package database, and the copy the base image carries of its
 # own. The build's dnf writes to the first; the second still lists what

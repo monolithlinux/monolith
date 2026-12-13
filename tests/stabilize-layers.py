@@ -872,7 +872,8 @@ class Wiring(Case):
         # 2026-12-20 00:00 UTC, later than every package in the builds this was measured on. An earlier
         # date makes every computer download the layers of all packages built since, once: about
         # 3.6 GB for a date in October. Move it only on purpose, and this test with it.
-        self.assertEqual(self.module.ROUTES_FROM, 1797724800)
+        # TEST BUILD, NOT FOR MERGING: two weeks back, 2026-11-29 00:00 UTC.
+        self.assertEqual(self.module.ROUTES_FROM, 1795910400)
         self.assertEqual(self.module.ROUTES_FROM % 86400, 0)
 
     def test_the_script_can_be_run(self):
