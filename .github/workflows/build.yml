@@ -72,6 +72,8 @@ jobs:
         run: python3 tests/boot-splash.py
       - name: Test the initramfs date
         run: python3 tests/initramfs-date.py
+      - name: Test the layer script
+        run: python3 tests/stabilize-layers.py
       - name: Test Monolith News
         run: python3 tests/monolith-news.py
       - name: Test the release notes
