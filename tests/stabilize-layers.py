@@ -869,10 +869,10 @@ class Wiring(Case):
         self.assertIn("python3 tests/stabilize-layers.py", workflow)
 
     def test_the_date(self):
-        # 2026-12-20 00:00 UTC, later than every package in the builds this was measured on. An earlier
-        # date makes every computer download the layers of all packages built since, once: about
-        # 3.6 GB for a date in October. Move it only on purpose, and this test with it.
-        self.assertEqual(self.module.ROUTES_FROM, 1797724800)
+        # 2026-12-13 00:00 UTC, the day the date was set. An earlier date makes every computer
+        # download the layers of all packages built since, once: about 3.6 GB for a date in October.
+        # Move it only on purpose, and this test with it.
+        self.assertEqual(self.module.ROUTES_FROM, 1797120000)
         self.assertEqual(self.module.ROUTES_FROM % 86400, 0)
 
     def test_the_script_can_be_run(self):
