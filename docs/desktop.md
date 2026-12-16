@@ -131,17 +131,18 @@ rule once you've removed it.
 
 ## Browsers
 
-Monolith comes with two web browsers. Brave Origin is the default: links open
-in it, and it's pinned to the panel, or to the dock on COSMIC.
-
-[Helium](https://helium.computer/) is the second one. It's built on Chromium and
-blocks ads and trackers without any setup. Start it from the app launcher. To
-have links open in Helium, pick it as the web browser under **Default
-Applications** in your desktop's settings.
+Monolith comes with two web browsers. [Helium](https://helium.computer/) is
+the default: links open in it, and it's pinned to the panel, or to the dock on
+COSMIC. It's built on Chromium and blocks ads and trackers without any setup.
 
 Helium is still in beta. It has no password manager and no sync of its own, so
 use your password manager's extension. Extensions from the Chrome Web Store
 work in it.
+
+Brave Origin is the second one. Start it from the app launcher. To have links
+open in Brave instead, pick it as the web browser under **Default
+Applications** in your desktop's settings. A KDE panel set up before Helium
+became the default still has Brave pinned.
 
 ## OpenDeck
 

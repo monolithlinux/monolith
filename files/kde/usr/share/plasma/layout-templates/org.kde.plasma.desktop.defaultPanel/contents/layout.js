@@ -89,10 +89,10 @@ panel.addWidget("org.kde.plasma.systemtray")
 panel.addWidget("org.kde.plasma.digitalclock")
 panel.addWidget("org.kde.plasma.showdesktop")
 
-// Monolith KDE pins: Brave, Ghostty, Dolphin, Steam, Bazaar.
+// Monolith KDE pins: Helium (the default browser), Ghostty, Dolphin, Steam, Bazaar.
 tasks.currentConfigGroup = ["General"]
 tasks.writeConfig("launchers",
-    "applications:brave-origin-nightly.desktop," +
+    "applications:helium.desktop," +
     "applications:com.mitchellh.ghostty.desktop," +
     "applications:org.kde.dolphin.desktop," +
     "applications:steam.desktop," +
@@ -112,7 +112,7 @@ kickoff.currentConfigGroup = ["General"]
 // white for the dark panel.
 kickoff.writeConfig("icon", "start-here-monolith")
 kickoff.writeConfig("favorites",
-    "brave-origin-nightly.desktop," +
+    "helium.desktop," +
     "com.mitchellh.ghostty.desktop," +
     "org.kde.dolphin.desktop," +
     "steam.desktop," +
