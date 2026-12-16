@@ -675,6 +675,20 @@ def a_new_cosmic_is_among_the_major_changes(w):
 
 
 @test
+def a_new_helium_is_among_the_major_changes(w):
+    # The second browser, named right after Brave.
+    m = load_module(w.env())
+    changed = {"helium-bin": ("0.22.7.1-1.fc45", "0.23.1.1-1.fc45"),
+               "brave-origin-nightly": ("1.103.40-1", "1.103.41-1")}
+    said = m.major_changes(changed, 2)
+    expect(said == f"New: Brave 1.103.41 {m.SYM['dot']} Helium 0.23.1.1", f"said {said!r}", changed)
+    # And before Steam, the next one in the release notes' table.
+    changed = {"helium-bin": changed["helium-bin"], "steam": ("1.0.0.85-2.fc45", "1.0.0.85-3.fc45")}
+    said = m.major_changes(changed, 2)
+    expect(said == f"New: Helium 0.23.1.1 {m.SYM['dot']} Steam 1.0.0.85", f"said {said!r}", changed)
+
+
+@test
 def builds_with_the_same_version_are_told_apart(w):
     m = load_module(w.env())
     ours = "ostree-image-signed:docker://ghcr.io/monolithlinux/"

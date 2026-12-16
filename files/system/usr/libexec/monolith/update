@@ -1011,6 +1011,7 @@ DIFF_CHANGE = re.compile(r"^(\S+)\s+(\S+)\s+->\s+(\S+)$")
 MAJOR = (("Kernel", ("kernel-cachyos", "kernel-cachyos-lto", "kernel-core", "kernel")),
          ("Mesa", ("mesa-dri-drivers",)), ("NVIDIA", ("nvidia-driver",)), ("Plasma", ("plasma-workspace",)),
          ("COSMIC", ("cosmic-session",)), ("systemd", ("systemd",)), ("Brave", ("brave-origin-nightly",)),
+         ("Helium", ("helium-bin",)),
          ("Steam", ("steam",)), ("Gamescope", ("gamescope",)), ("GameMode", ("gamemode",)),
          ("MangoHud", ("mangohud",)), ("Tailscale", ("tailscale",)), ("Fish", ("fish",)))
 

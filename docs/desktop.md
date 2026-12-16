@@ -6,6 +6,7 @@ they update along with Monolith.
 - [Boot menu](#boot-menu)
 - [Startup screen](#startup-screen)
 - [The terminal](#the-terminal)
+- [Browsers](#browsers)
 - [OpenDeck](#opendeck)
 - [Node.js](#nodejs)
 - [Waywallen wallpapers](#waywallen-wallpapers)
@@ -127,6 +128,20 @@ To stop saving the size, turn off **Remember Ghostty Window Size** in Plasma's K
 Scripts settings. To change or stop restoring it, edit or remove the
 **Ghostty: remember window size** rule in Window Rules. Monolith won't recreate the
 rule once you've removed it.
+
+## Browsers
+
+Monolith comes with two web browsers. Brave Origin is the default: links open
+in it, and it's pinned to the panel, or to the dock on COSMIC.
+
+[Helium](https://helium.computer/) is the second one. It's built on Chromium and
+blocks ads and trackers without any setup. Start it from the app launcher. To
+have links open in Helium, pick it as the web browser under **Default
+Applications** in your desktop's settings.
+
+Helium is still in beta. It has no password manager and no sync of its own, so
+use your password manager's extension. Extensions from the Chrome Web Store
+work in it.
 
 ## OpenDeck
 
