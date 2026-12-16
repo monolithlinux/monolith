@@ -15,6 +15,7 @@ MAJOR_PACKAGES = [
     ("COSMIC", "cosmic-session"),
     ("systemd", "systemd"),
     ("Brave", "brave-origin-nightly"),
+    ("Helium", "helium-bin"),
     ("Steam", "steam"),
     ("Gamescope", "gamescope"),
     ("GameMode", "gamemode"),

@@ -68,6 +68,21 @@ class ReleaseNotes(unittest.TestCase):
         self.assertIn("| **Kernel** | 6.17.2-1 |", notes)
         self.assertNotIn("**Plasma**", notes)
 
+    def test_helium_is_among_the_major_packages(self):
+        # The second browser, listed between Brave and Steam.
+        prev = {"brave-origin-nightly": "0:1.103.41-1", "helium-bin": "0:0.22.7.1-1.fc45",
+                "steam": "0:1.0.0.85-3.fc45"}
+        curr = dict(prev, **{"helium-bin": "0:0.23.1.1-1.fc45"})
+        notes = self.notes(prev, curr)
+        self.assertRegex(notes, r"\| \*\*Brave\*\* \| 1\.103\.41-1 \|\n"
+                                r"\| \*\*Helium\*\* \| 0\.22\.7\.1-1 \S+ 0\.23\.1\.1-1 \|\n"
+                                r"\| \*\*Steam\*\* \| 1\.0\.0\.85-3 \|")
+        # The first build that has it shows the version it came with.
+        del prev["helium-bin"]
+        notes = self.notes(prev, curr)
+        self.assertIn("| **Helium** | 0.23.1.1-1 |", notes)
+        self.assertIn("| ✨ | helium-bin | | 0.23.1.1-1 |", notes)
+
     def test_new_fedora_release_lists_only_added_and_removed(self):
         # Every package changed, as in the move from Fedora 44 to 45.
         prev = packages(2600, 44)

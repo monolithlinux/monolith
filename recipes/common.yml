@@ -104,6 +104,10 @@ modules:
         - https://negativo17.org/repos/fedora-steam.repo
         - https://pkgs.tailscale.com/stable/fedora/tailscale.repo
         - https://cli.github.com/packages/rpm/gh-cli.repo
+      # Helium publishes its Fedora packages in its own COPR, signed with
+      # that COPR's key.
+      copr:
+        - imput/helium
       keys:
         - https://brave-browser-rpm-nightly.s3.brave.com/brave-core-nightly.asc
         - https://negativo17.org/repos/RPM-GPG-KEY-slaanesh
@@ -150,6 +154,9 @@ modules:
         - fuse-libs
         # Brave Origin
         - brave-origin-nightly
+        # Helium, a second browser next to Brave, which stays the default.
+        # A check below starts it once.
+        - helium-bin
         # Layered Steam RPM
         - steam
         # Host virtualization stack; files/system grants wheel users access.
@@ -473,6 +480,17 @@ modules:
         if grep -vx 'negativo17.org' <<<"$vendors"; then exit 1; fi
         grep -qx 'AutomaticUpdatePolicy=stage' /etc/rpm-ostreed.conf
         test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
+      - |
+        # Fail the build if Helium can't start or its launcher entry is
+        # broken. Its RPM holds the one set of binaries Helium builds for
+        # every distribution, so nothing else has tried them on this image's
+        # libraries. The line it prints says which Helium a build has.
+        set -euxo pipefail
+        helium --version
+        desktop-file-validate /usr/share/applications/helium.desktop
+        # The validator passes an entry without a command, so look for it.
+        command -v "$(sed -n '/^Exec=/{s/^Exec=\([^ ]*\).*/\1/p;q}' /usr/share/applications/helium.desktop)"
+        test -s /usr/share/icons/hicolor/256x256/apps/helium.png
       - |
         # Install Pure system-wide without a runtime plugin manager.
         set -euxo pipefail

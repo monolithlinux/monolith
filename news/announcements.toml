@@ -28,6 +28,30 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-16-helium-browser"
+date = 2026-12-16
+title = "Helium is now included as a second browser"
+category = "Monolith"
+body = """
+Monolith now comes with Helium next to Brave Origin. Helium is a browser built
+on Chromium that blocks ads and trackers without any setup. It arrives with
+your next update and restart, and you'll find it in the app launcher.
+
+Nothing changes for Brave Origin. Links still open in it, and it keeps its
+place in the panel or dock. If you'd rather have links open in Helium, pick it
+as the web browser under **Default Applications** in your desktop's settings.
+
+Helium is still in beta. It has no password manager and no sync of its own, so
+use your password manager's extension. Like Brave, it updates along with
+Monolith.
+"""
+note = "Not in the app launcher yet? Update Monolith and reboot first."
+links = [
+  { label = "Helium", url = "https://helium.computer/" },
+  { label = "Browsers in Monolith", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#browsers" },
+]
+
+[[announcements]]
 id = "2026-11-22-epic-games-launcher-back"
 date = 2026-11-22
 title = "The Epic Games Launcher is back in Monolith Software"
