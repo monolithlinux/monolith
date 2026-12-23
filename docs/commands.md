@@ -73,6 +73,30 @@ whether they're on.
 `monolith update-firmware` installs firmware updates for your computer and
 devices through fwupd.
 
+### Smaller downloads
+
+Every new build comes with a delta, a file with only what changed since the
+build before. The daily update and `monolith update` download that and put the
+new build together from it and the files you already have. Most days that's a
+much smaller download. If you're a few builds behind, they use one delta after
+the other.
+
+Each delta takes a minute or two of work, so one that saves less than 100 MB
+isn't used. If there's no delta for the build you're on, or something goes wrong
+with it, the update downloads the changed parts of the system whole. After a
+delta that didn't work out, updates do that for three days before they try the
+next one. Monolith checks the signature of every build and every delta before it
+uses them.
+
+To always download the changed parts whole, turn deltas off. `unmask` instead of
+`mask` turns them on again:
+
+```bash
+sudo systemctl mask monolith-delta.service
+```
+
+`journalctl -u monolith-delta` shows what they did.
+
 ## Going back to an earlier build
 
 If an update breaks something, go back to the build you had before it:

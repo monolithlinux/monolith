@@ -541,6 +541,7 @@ class Files(unittest.TestCase):
         self.assertIn(f'or "/run/{service["RuntimeDirectory"]}/report.json")', text)
         self.assertIn(f'or "/var/lib/{service["StateDirectory"]}/failed")', text)
         self.assertEqual(service["RuntimeDirectoryPreserve"], "yes")
+        self.assertIn(f'or "/run/{service["RuntimeDirectory"]}/report.json")', (SYSTEM / "usr/libexec/monolith/update").read_text())
 
     def test_the_daily_update_starts_it_first(self):
         service = self.unit("rpm-ostreed-automatic.service.d/monolith-delta.conf")["Service"]
@@ -560,6 +561,9 @@ class Files(unittest.TestCase):
                                             "org.projectatomic.rpmostree1.Sysroot AutomaticUpdatePolicy")
                     self.assertEqual(started, ["start monolith-delta.service"] if starts else [])
                     self.assertEqual(done.returncode, 0 if starts else 1)
+
+    def test_the_updater_starts_the_same_service(self):
+        self.assertIn('DELTA_SERVICE = "monolith-delta.service"', (SYSTEM / "usr/libexec/monolith/update").read_text())
 
     def test_both_ends_agree_on_the_names(self):
         path = ROOT / ".github/workflows/update-deltas.py"
