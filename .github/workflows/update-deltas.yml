@@ -1,0 +1,57 @@
+name: update deltas
+# Give each edition the small update that leads to its newest build. build.yml
+# calls this once a build of main is published. A pull request that changes how
+# deltas are made makes one from the two newest builds, as a test.
+on:
+  workflow_call:
+    secrets:
+      SIGNING_SECRET:
+        required: false
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/update-deltas.yml
+      - .github/workflows/update-deltas.py
+
+permissions: {}
+
+jobs:
+  delta:
+    name: Delta ${{ matrix.edition }}
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # The build is published by now, and an update without a delta works too.
+    continue-on-error: ${{ github.event_name != 'pull_request' }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [kde, kde-nvidia, cosmic, cosmic-nvidia]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install skopeo and podman
+        run: |
+          if ! command -v skopeo >/dev/null || ! command -v podman >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo podman
+          fi
+
+      # Without the signing key and without write access to the registry.
+      - name: Make the delta and try it out
+        run: python3 -u .github/workflows/update-deltas.py make "${{ matrix.edition }}" "${RUNNER_TEMP}/delta"
+
+      - name: Sign and push the delta
+        env:
+          TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.SIGNING_SECRET }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-auth.json
+        run: |
+          skopeo login ghcr.io --username "${{ github.actor }}" --password-stdin <<< "${TOKEN}"
+          unset TOKEN
+          python3 -u .github/workflows/update-deltas.py push "${{ matrix.edition }}" "${RUNNER_TEMP}/delta"

@@ -786,10 +786,10 @@ class Workflow(unittest.TestCase):
         self.assertIn('python3 .github/workflows/image-tags.py publish "${{ matrix.edition }}" "${DIGEST}"', script_lines)
         self.assertIn("          DIGEST: ${{ needs.bluebuild.outputs[matrix.edition] }}", publish)
 
-    def test_only_the_publish_job_may_write_to_the_registry_besides_the_build(self):
+    def test_only_these_jobs_may_write_to_the_registry(self):
         text = WORKFLOW.read_text()
-        self.assertEqual(text.count("packages: write"), 2)
-        for name in ("bluebuild", "publish"):
+        self.assertEqual(text.count("packages: write"), 3)
+        for name in ("bluebuild", "publish", "deltas"):
             self.assertIn("      packages: write", job(name))
 
     def test_the_release_notes_wait_for_a_published_build(self):
