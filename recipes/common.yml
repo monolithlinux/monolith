@@ -132,6 +132,8 @@ modules:
         - ptyxis
         # Container-based userland
         - distrobox
+        # Puts the next build together from a delta (monolith-delta.service)
+        - oci-delta
         # Fonts
         - google-noto-fonts-all
         # Monolith News typefaces.
@@ -414,7 +416,7 @@ modules:
         HOME=/nonexistent python3 -B /usr/libexec/monolith/gear-lever-app --help >/dev/null
         # Programs the catalog, the updater and the system commands run.
         for command in fzf python3 curl flock readelf flatpak jq just lspci mokutil xdg-open busctl \
-            rpm-ostree fwupdmgr distrobox podman; do
+            rpm-ostree fwupdmgr distrobox podman skopeo oci-delta; do
           command -v "$command" >/dev/null
         done
         # monolith update replaced topgrade. (set -e ignores a command negated
@@ -437,6 +439,9 @@ modules:
           test "$(HOME=/nonexistent "/usr/bin/$short" --help)" = "$help"
           if rpm -qf "/usr/bin/$short"; then exit 1; fi
         done
+        # The service before every system update, and ostree finds its program.
+        systemd-analyze verify --man=no --recursive-errors=no /usr/lib/systemd/system/monolith-delta.service
+        test -x /usr/libexec/libostree/ext/ostree-monolith-delta
         # The polkit rule that lets people update without a password must parse.
         node -e 'new (require("vm").Script)(require("fs").readFileSync(process.argv[1], "utf8"))' \
           /usr/share/polkit-1/rules.d/50-monolith-updates.rules

@@ -25,7 +25,8 @@ signed with it. It then puts the new layers together from the delta, as a
 computer would, and compares every one of them with the signed build.
 
 Nothing waits for a delta. A computer that finds none downloads the layers.
-Computers don't look for deltas yet: the updater still has to learn it.
+On a computer, monolith-delta.service looks for them before every update
+(files/system/usr/libexec/libostree/ext/ostree-monolith-delta).
 
 A pull request that changes how deltas are made makes one between the two
 newest builds and pushes it as pr-N-delta, where no computer looks.

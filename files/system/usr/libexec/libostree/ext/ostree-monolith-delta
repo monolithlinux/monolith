@@ -1,0 +1,309 @@
+#!/usr/bin/python3
+"""Fetch what changed in the next build of Monolith, ahead of the update.
+
+An update downloads every layer that changed, and all of it, even when one
+small file in it did. A delta holds only what differs between one build and
+the next (.github/workflows/update-deltas.py makes one for every build). This
+finds the deltas that lead from the build on this computer to the newest one,
+puts the new layers together from them and from the files that are here
+already, and adds those layers to the system's ostree repository.
+
+The update itself comes after this and is the same as without it: rpm-ostree
+checks that the new build is signed with Monolith's key, finds its layers in
+the repository and downloads only what isn't there. So nothing here has to
+work out. When there is no delta, or something goes wrong, the update
+downloads the layers.
+
+monolith-delta.service runs this, for `monolith update` and for the daily
+update. It starts it as `ostree monolith-delta`, which is why it lives here:
+the files of a new build can have SELinux labels that this build doesn't know,
+and of what a service starts, only ostree's own commands may write those.
+
+Tests point these at stand-ins: MONOLITH_OSTREE_REPO, MONOLITH_DELTA_WORK,
+MONOLITH_DELTA_REPORT, MONOLITH_DELTA_FAILED, and MONOLITH_DELTA_POLL, the
+seconds between two looks at a download.
+"""
+import collections
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+REPO = os.environ.get("MONOLITH_OSTREE_REPO") or "/ostree/repo"
+# The service has a /var/tmp of its own, which goes away with it.
+WORK = Path(os.environ.get("MONOLITH_DELTA_WORK") or "/var/tmp/monolith-delta")
+# How far this is, for `monolith update`.
+REPORT = Path(os.environ.get("MONOLITH_DELTA_REPORT") or "/run/monolith-delta/report.json")
+# Its time says when a delta last didn't work out on this computer.
+FAILED = Path(os.environ.get("MONOLITH_DELTA_FAILED") or "/var/lib/monolith-delta/failed")
+POLL = float(os.environ.get("MONOLITH_DELTA_POLL") or 0.5)
+
+SIGNED = "ostree-image-signed:docker://"
+MONOLITH = "ghcr.io/monolithlinux/"
+NOTE = "io.github.containers.delta."  # what oci-delta notes in a delta starts with
+MOST = 14  # deltas in a row
+WORTH = 100_000_000  # bytes each delta has to save, because putting one in takes a minute or two
+ROOM = 5  # times the size of the normal download: what has to be free
+STALLED = 120  # seconds without a byte before a download is given up
+STUCK = 3600  # seconds before any other program is given up
+OVERDUE = 12 * 3600  # seconds after which an update should have used what was put in
+PAUSE = 3 * 24 * 3600  # seconds without deltas after one that didn't work out
+
+Delta = collections.namedtuple("Delta", "digest starts_at leads_to size")
+
+
+class NoDelta(Exception):
+    """There is nothing to do here, and why."""
+
+
+class Failed(Exception):
+    """Something that should have worked didn't."""
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def in_words(size):
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+
+
+def report(state, **more):
+    """Write down how far this is."""
+    try:
+        new = REPORT.with_suffix(".new")
+        new.write_text(json.dumps({"state": state, **more}))
+        new.replace(REPORT)
+    except OSError as problem:
+        say(f"Could not write {REPORT}: {problem}")
+
+
+def run(*command):
+    """Run COMMAND and return what it prints."""
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=STUCK)
+    except subprocess.TimeoutExpired:
+        raise Failed(f"{command[0]} wasn't done after {STUCK} seconds.") from None
+    if done.returncode:
+        said = done.stderr.decode("utf-8", "replace").strip()
+        raise Failed(f"{command[0]} stopped with exit {done.returncode}: {said[-1500:]}")
+    return done.stdout
+
+
+def manifest(reference):
+    """The digest and the manifest REFERENCE has in the registry.
+
+    Nothing here checks the signature. What this says only decides what to
+    fetch, and fetching checks it.
+    """
+    raw = run("skopeo", "--command-timeout", "1m", "inspect", "--raw", f"docker://{reference}")
+    return "sha256:" + hashlib.sha256(raw).hexdigest(), json.loads(raw)
+
+
+def followed(status):
+    """The image this computer updates from, and the builds of it that are
+    here, the one the next start uses first."""
+    deployments = status.get("deployments") or [{}]
+    origin = deployments[0].get("container-image-reference") or "this system"
+    name = origin.removeprefix(SIGNED)
+    if not name.startswith(MONOLITH) or "@" in name:
+        raise NoDelta(f"There are deltas for the signed builds of Monolith only, not for {origin}.")
+    repository, _, tag = name.partition(":")
+    builds = dict.fromkeys(deployment.get("container-image-reference-digest") for deployment in deployments)
+    return repository, tag or "latest", [build for build in builds if build]
+
+
+def newest(repository, tag):
+    """The digest and the manifest of the build TAG names.
+
+    A tag names a list with one image in it. A computer remembers the image's
+    digest and not the list's.
+    """
+    digest, found = manifest(f"{repository}:{tag}")
+    for entry in found.get("manifests", []):
+        if entry.get("platform", {}).get("architecture") == "amd64":
+            return manifest(f"{repository}@{entry['digest']}")
+    return digest, found
+
+
+def way(repository, build, goal):
+    """The deltas that lead from BUILD to GOAL, or none when they don't get there."""
+    deltas = []
+    while build != goal:
+        try:
+            digest, found = manifest(f"{repository}:delta-from-{build.removeprefix('sha256:')}")
+        except Failed:
+            return []
+        notes = found.get("annotations", {})
+        if notes.get(NOTE + "source") != build or len(deltas) == MOST:
+            return []
+        build = notes[NOTE + "target"]
+        deltas.append(Delta(digest, notes[NOTE + "source-config"], build, sum(layer["size"] for layer in found["layers"])))
+    return deltas
+
+
+def stored():
+    """The builds in the repository: their name there for the digest of their
+    settings, which is what oci-delta tells them apart by."""
+    names = run("ostree", "container", "image", "list", "--repo", REPO).decode().split()
+    return {json.loads(run("ostree", "container", "image", "metadata", "--repo", REPO, name))["config"]["digest"]: name
+            for name in names}
+
+
+def missing(layers):
+    """How much of LAYERS isn't in the repository, in bytes: the normal download."""
+    refs = run("ostree", "refs", f"--repo={REPO}", "--list", "ostree/container/blob").decode().split()
+    here = {ref.rsplit("/", 1)[-1] for ref in refs}
+    return sum(layer["size"] for layer in layers if layer["digest"].replace(":", "_3A_") not in here)
+
+
+def writable():
+    """Open /sysroot, where the repository is, for writing. It is read-only,
+    and stays that way for everyone else: the service sees mounts of its own."""
+    if os.statvfs(REPO).f_flag & os.ST_RDONLY:
+        run("mount", "-o", "remount,rw", "/sysroot")
+
+
+def failed_lately():
+    """Did a delta not work out in the last few days? The next one probably
+    won't either, and then the update downloads the layers on top of it."""
+    try:
+        return time.time() - FAILED.stat().st_mtime < PAUSE
+    except OSError:
+        return False
+
+
+def clear_away(here):
+    """Take out what an earlier run put in, if no update has used it by now.
+
+    An update that goes through removes it. When it is still there half a day
+    later, something keeps the update from going through. That may be nothing
+    to do with the delta, but an update must never fail for good because of
+    one. The name says when it was put in.
+    """
+    ours = [name for name in here.values() if name.startswith(f"oci:{WORK}/")]
+    if any(time.time() - float(name.rsplit("-", 1)[1]) > OVERDUE for name in ours):
+        writable()
+        run("ostree", "container", "image", "remove", "--repo", REPO, *ours)
+        FAILED.touch()
+        raise NoDelta("The update after the last delta didn't go through. For three days, updates go without one.")
+
+
+def plan(status):
+    """The repository, the deltas to use, and how big the normal download would be."""
+    if status.get("transaction"):
+        raise NoDelta("rpm-ostree is busy with something else.")
+    repository, tag, builds = followed(status)
+    try:
+        goal, found = newest(repository, tag)
+    except Failed as problem:
+        raise NoDelta(f"The registry didn't say what the newest build is. {problem}") from None
+    if goal in builds:
+        raise NoDelta(f"The newest build of {repository}:{tag} is here already.")
+    here = stored()
+    clear_away(here)
+    if found["config"]["digest"] in here:
+        raise NoDelta("The layers of the newest build are here already.")
+    if failed_lately():
+        raise NoDelta("A delta didn't work out here lately. For three days, updates go without one.")
+    deltas = next(filter(None, (way(repository, build, goal) for build in builds)), [])
+    # oci-delta needs the build a delta starts at. The later the better.
+    start = max((n for n, delta in enumerate(deltas) if delta.starts_at in here), default=len(deltas))
+    deltas = deltas[start:]
+    if not deltas:
+        raise NoDelta(f"No deltas lead from the build on this computer to {goal}.")
+    size, instead = sum(delta.size for delta in deltas), missing(found["layers"])
+    amounts = f"{len(deltas)} of them, {in_words(size)}, instead of {in_words(instead)}"
+    if instead - size < WORTH * len(deltas):
+        raise NoDelta(f"The deltas to the newest build don't save enough: {amounts}.")
+    free = min(shutil.disk_usage(place).free for place in (REPO, WORK.parent))
+    if free < ROOM * instead:
+        raise NoDelta(f"There isn't enough free space to put layers together: {in_words(free)}.")
+    say(f"Using deltas: {amounts}.")
+    return repository, deltas, instead
+
+
+def weigh(folder):
+    """How much FOLDER holds, in bytes. Its files come and go during a download."""
+    total = 0
+    for top, _folders, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.stat(os.path.join(top, name)).st_size
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def fetch(image, folder, received):
+    """Download IMAGE into FOLDER and call RECEIVED with the bytes that are there.
+
+    skopeo only takes it when it is signed with Monolith's key, like any other
+    image from there. It can't keep the signature in a folder, which is all
+    that --remove-signatures says.
+    """
+    with open(WORK / "skopeo", "w+", errors="replace") as said:
+        copying = subprocess.Popen(
+            ["skopeo", "copy", "--preserve-digests", "--remove-signatures", "--retry-times", "3",
+             f"docker://{image}", f"oci:{folder}"], stdin=subprocess.DEVNULL, stdout=said, stderr=said)
+        there, since = 0, time.monotonic()
+        while copying.poll() is None:
+            time.sleep(POLL)
+            now = weigh(folder)
+            if now != there:
+                there, since = now, time.monotonic()
+                received(there)
+            elif time.monotonic() - since > STALLED:
+                copying.kill()
+                copying.wait()
+                raise Failed(f"Nothing came in for {STALLED} seconds.")
+        if copying.returncode:
+            said.seek(0)
+            raise Failed(f"skopeo stopped with exit {copying.returncode}: {said.read().strip()[-1500:]}")
+
+
+def main():
+    report("looking")
+    repository, deltas, instead = plan(json.loads(run("rpm-ostree", "status", "--json")))
+    size, before = sum(delta.size for delta in deltas), 0
+    amounts = {"size": size, "instead": instead}
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir()
+    writable()
+    # One name for all of them: each build replaces the one before it.
+    image = f"oci:{WORK}/image-{int(time.time())}"
+    for number, delta in enumerate(deltas, 1):
+        started = time.monotonic()
+        report("fetching", received=before, **amounts)
+        fetch(f"{repository}@{delta.digest}", WORK / "delta",
+              lambda there: report("fetching", received=before + min(there, delta.size), **amounts))
+        before += delta.size
+        report("building", number=number, count=len(deltas), **amounts)
+        try:
+            run("oci-delta", "apply", "--ostree-repo", REPO, f"oci:{WORK}/delta", image)
+            shutil.rmtree(WORK / "delta")
+            run("ostree", "container", "image", "pull", REPO, f"ostree-unverified-image:{image}")
+        except Failed:
+            FAILED.touch()
+            raise
+        shutil.rmtree(image.removeprefix("oci:"))
+        say(f"Put in delta {number} of {len(deltas)}, {in_words(delta.size)}, "
+            f"in {time.monotonic() - started:.0f} seconds. It leads to {delta.leads_to}.")
+    report("done", **amounts)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except NoDelta as reason:
+        report("none", why=str(reason))
+        say(reason)
+    except Failed as problem:
+        report("failed", why=str(problem))
+        sys.exit(f"{problem}\nThe update downloads the layers instead.")
+    finally:
+        shutil.rmtree(WORK, ignore_errors=True)

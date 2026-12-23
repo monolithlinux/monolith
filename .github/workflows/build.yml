@@ -57,6 +57,7 @@ jobs:
       - name: Test monolith update
         run: |
           python3 tests/monolith-update.py
+          python3 tests/monolith-delta.py
           node tests/monolith-update-polkit.js
       - name: Test edition selection
         run: bash tests/pick-editions.sh
