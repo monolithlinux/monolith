@@ -110,10 +110,13 @@ case "$1 $2" in
   "run it.mijorus.gearlever") echo "No updates available" ;;
 esac''',
     "systemctl": r'''
-if [ "$1 $2" = "is-active --quiet" ] || [ "$2 $3" = "is-active --quiet" ]; then
+if [ "$1" = "is-active" ] || [ "$2" = "is-active" ]; then
   unit="${*: -1}"
-  n="$(cat "$SCENARIO/active-$unit" 2>/dev/null || echo 0)"
-  [ "$n" -gt 0 ] && { echo $((n - 1)) >"$SCENARIO/active-$unit"; exit 0; }
+  n="$(cat "$SCENARIO/running-$unit" 2>/dev/null || echo 0)"
+  state=inactive
+  # systemd's word for a oneshot service that runs. It never says "active" for one, or ends with 0.
+  [ "$n" -gt 0 ] && { echo $((n - 1)) >"$SCENARIO/running-$unit"; state=activating; }
+  [[ " $* " == *" --quiet "* ]] || echo "$state"
   exit 3
 fi''',
     "fwupdmgr": r'''
@@ -436,7 +439,7 @@ def replay(module, step, outputs, captures=(), peek=None):
             words = " ".join(map(str, argv))
             return next(((c, t) for start, c, t in captures if words.startswith(start)), (0, ""))
 
-        def unit_active(self, unit, user=False):
+        def unit_running(self, unit, user=False):
             return False
 
     session = Session(module.Log(None))
@@ -832,11 +835,51 @@ def an_update_no_step_reported_is_mentioned(w):
 
 @test
 def waits_for_the_daily_flatpak_update(w):
-    w.flag("active-flatpak-system-update.service", "3")
-    code, out, _ = w.run("--only", "flatpak")
-    expect(code == 0, f"exit {code}", out)
-    expect(w.calls().count("systemctl is-active --quiet flatpak-system-update.service") >= 4, "didn't wait",
-           "\n".join(w.calls()))
+    for unit, asks in (("flatpak-user-update.service", "systemctl --user is-active flatpak-user-update.service"),
+                       ("flatpak-system-update.service", "systemctl is-active flatpak-system-update.service")):
+        w.calls_file.unlink(missing_ok=True)
+        w.flag(f"running-{unit}", "3")
+        code, out, _ = w.run("--only", "flatpak")
+        expect(code == 0, f"{unit}: exit {code}", out)
+        calls = w.calls()
+        expect(calls.count(asks) == 4, f"didn't wait for {unit}", "\n".join(calls))
+        early = [c for c in calls[:len(calls) - calls[::-1].index(asks)] if c.startswith("flatpak update")]
+        expect(not early and "flatpak update --system -y" in calls, f"updated beside {unit}", "\n".join(calls))
+
+
+@test
+def ctrl_c_ends_the_wait_for_the_daily_flatpak_update(w):
+    w.flag("running-flatpak-system-update.service", "100000")
+    code, text = w.run_tty("--only", "flatpak", interrupt="systemctl is-active flatpak-system-update.service")
+    expect(code == 130, f"exit {code}", text)
+    has(plain(text.split("\x1b[?1049l")[-1]), "Stopped while waiting")
+    expect(not any(c.startswith("flatpak update") for c in w.calls()), "updated anyway", "\n".join(w.calls()))
+
+
+@test
+def waits_an_hour_at_most(w):
+    module = load_module(w.env())
+    module.POLL = 600
+
+    class Session(module.Session):
+        slept = 0
+
+        def unit_running(self, unit, user=False):
+            return unit == "flatpak-system-update.service"
+
+        def sleep(self, seconds):
+            self.slept += seconds
+            expect(self.slept < 7200, "waits for ever")
+
+        def run(self, argv, parse=None, env=None, **_more):
+            raise Failed(f"ran {argv} beside the daily update")
+
+    session, step = Session(module.Log(None)), module.Flatpaks()
+    result = step.run(session)
+    expect((result.kind, result.text) == (module.FAIL, "The daily Flatpak update has been running for an hour"),
+           f"ended as {result.kind}: {result.text}")
+    expect(step.detail == "Waiting for the daily Flatpak update to finish", f"it said {step.detail!r}")
+    expect(3600 <= session.slept <= 4200, f"waited {session.slept} seconds")
 
 
 @test
