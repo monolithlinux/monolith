@@ -829,20 +829,25 @@ class Session:
             time.sleep(min(1 / FPS, max(0.0, until - time.monotonic())))
             self.tick()
 
-    def unit_active(self, unit, user=False):
+    def unit_running(self, unit, user=False):
         if not self.which("systemctl"):
             return False
-        argv = ["systemctl"] + (["--user"] if user else []) + ["is-active", "--quiet", unit]
-        return self.capture(argv, timeout=10)[0] == 0
+        argv = ["systemctl"] + (["--user"] if user else []) + ["is-active", unit]
+        # The daily updates are oneshot services. systemd calls those "activating"
+        # while they run, and is-active only ends with 0 for "active".
+        return self.capture(argv, timeout=10)[1].strip() in ("activating", "active", "deactivating")
 
-    def wait_for_unit(self, step, unit, message, user=False):
-        """Wait for an automatic update to finish. False when stopped meanwhile."""
-        while self.unit_active(unit, user):
-            step.detail = message
-            if self.stop or self.abort:
-                return False
+    def wait_for_unit(self, step, unit, what, user=False):
+        """Wait for an automatic update to finish, for an hour at most. Returns
+        None when the step can go on, and how it ends when it can't."""
+        waited = 0.0
+        while self.unit_running(unit, user) and not (self.stop or self.abort):
+            if waited > 3600:
+                return Result(FAIL, f"The {what} has been running for an hour")
+            step.detail = f"Waiting for the {what} to finish"
             self.sleep(POLL)
-        return not (self.stop or self.abort)
+            waited += POLL
+        return Result(STOPPED, "Stopped while waiting") if self.stop or self.abort else None
 
     def progress(self, now):
         if self.phase == "find" or not self.found:
@@ -1428,8 +1433,8 @@ class Flatpaks(Step):
     def run(self, session):
         updated, removed, failed = 0, [], []
         for unit, user in (("flatpak-user-update.service", True), ("flatpak-system-update.service", False)):
-            if not session.wait_for_unit(self, unit, "Waiting for the daily Flatpak update to finish", user):
-                return Result(STOPPED, "Stopped while waiting")
+            if ended := session.wait_for_unit(self, unit, "daily Flatpak update", user):
+                return ended
         names = flatpak_names(session)
         for n, (scope, label, whose) in enumerate((("user", "Your Flatpaks", "your"),
                                                    ("system", "System Flatpaks", "the system's"))):
