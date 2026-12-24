@@ -154,10 +154,10 @@ modules:
         - evtest
         # FUSE 2 support for AppImages (provides libfuse.so.2)
         - fuse-libs
-        # Brave Origin
+        # Brave Origin, the second browser
         - brave-origin-nightly
-        # Helium, a second browser next to Brave, which stays the default.
-        # A check below starts it once.
+        # Helium, the default browser. A check below starts it once and asks
+        # the image which browser opens links.
         - helium-bin
         # Layered Steam RPM
         - steam
@@ -496,6 +496,15 @@ modules:
         # The validator passes an entry without a command, so look for it.
         command -v "$(sed -n '/^Exec=/{s/^Exec=\([^ ]*\).*/\1/p;q}' /usr/share/applications/helium.desktop)"
         test -s /usr/share/icons/hicolor/256x256/apps/helium.png
+        # Helium is the default browser: /etc/xdg/mimeapps.list names it for
+        # links and web pages. Ask the image's own lookup, as Plasma and as
+        # COSMIC, so that a renamed launcher entry or a list that outranks
+        # ours stops the build instead of quietly handing links to Brave.
+        for desktop in KDE COSMIC; do
+          for type in text/html application/xhtml+xml x-scheme-handler/http x-scheme-handler/https; do
+            test "$(XDG_CURRENT_DESKTOP="$desktop" gio mime "$type" | sed -n '1s/.*: //p')" = helium.desktop
+          done
+        done
       - |
         # Install Pure system-wide without a runtime plugin manager.
         set -euxo pipefail

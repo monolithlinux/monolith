@@ -69,6 +69,8 @@ jobs:
         run: python3 tests/fedora-updates.py
       - name: Test COSMIC Terminal's defaults
         run: python3 tests/cosmic-terminal.py
+      - name: Test the default browser
+        run: python3 tests/default-browser.py
       - name: Test the boot menu's large font
         run: python3 tests/boot-menu-font.py
       - name: Test the startup screen

@@ -83,9 +83,10 @@ modules:
         if rpm -q ptyxis; then exit 1; fi
         desktop-file-validate /usr/share/applications/com.system76.CosmicTerm.desktop \
           /usr/share/applications/com.system76.CosmicFiles.desktop \
-          /usr/share/applications/brave-origin-nightly.desktop \
+          /usr/share/applications/helium.desktop \
           /usr/share/applications/steam.desktop
         grep -q com.system76.CosmicTerm /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
+        grep -q '"helium"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
         # Super+T and launchers that ask for a terminal start this command.
         grep -q 'Terminal: "cosmic-term"' \
           /usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions

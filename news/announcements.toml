@@ -28,24 +28,29 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
-id = "2026-12-16-helium-browser"
+id = "2026-12-16-helium-default-browser"
 date = 2026-12-16
-title = "Helium is now included as a second browser"
+title = "Helium is now the default browser"
 category = "Monolith"
 body = """
-Monolith now comes with Helium next to Brave Origin. Helium is a browser built
-on Chromium that blocks ads and trackers without any setup. It arrives with
-your next update and restart, and you'll find it in the app launcher.
+Monolith now opens links in Helium instead of Brave Origin. Helium is a browser
+built on Chromium that blocks ads and trackers without any setup. The change
+comes with your next update and restart.
 
-Nothing changes for Brave Origin. Links still open in it, and it keeps its
-place in the panel or dock. If you'd rather have links open in Helium, pick it
-as the web browser under **Default Applications** in your desktop's settings.
+Brave Origin stays installed, with your bookmarks and logins where you left
+them. Helium starts without them. To keep using Brave for links, pick it as
+the web browser under **Default Applications** in your desktop's settings. If
+you had already picked a browser there, that choice stays.
+
+On KDE your panel keeps the pins it has. On COSMIC, Helium takes Brave's spot
+on the dock unless you changed the dock's pins. Either way, both browsers are
+in the app launcher.
 
 Helium is still in beta. It has no password manager and no sync of its own, so
 use your password manager's extension. Like Brave, it updates along with
 Monolith.
 """
-note = "Not in the app launcher yet? Update Monolith and reboot first."
+note = "Not there yet? Update Monolith and reboot first."
 links = [
   { label = "Helium", url = "https://helium.computer/" },
   { label = "Browsers in Monolith", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#browsers" },
