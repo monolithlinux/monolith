@@ -20,10 +20,10 @@ const Result = { YES: "yes", NO: "no", AUTH_ADMIN: "auth_admin", NOT_HANDLED: nu
 vm.runInNewContext(source, { polkit: { Result, addRule: (rule) => rules.push(rule) } });
 assert.strictEqual(rules.length, 1, "the file adds one rule");
 
-function decide(id, { groups = [], local = true, active = true } = {}) {
+function decide(id, { groups = [], local = true, active = true, ...details } = {}) {
     const subject = { user: "max", local, active, isInGroup: (group) => groups.includes(group) };
     for (const rule of rules) {
-        const result = rule({ id }, subject);
+        const result = rule({ id, lookup: (name) => details[name] }, subject);
         if (result) return result;
     }
     return null;
@@ -47,6 +47,32 @@ for (const id of updates) {
     assert.strictEqual(decide(id, overSsh), null, `${id}: a non-admin over SSH still asks`);
     assert.strictEqual(decide(id, { active: false }), null, `${id}: a non-admin's inactive session still asks`);
 }
+
+// The service that fetches what changed in the next build, for the same people.
+const services = "org.freedesktop.systemd1.manage-units";
+for (const verb of ["start", "stop"]) {
+    const ours = { unit: "monolith-delta.service", verb };
+    assert.strictEqual(decide(services, { ...ours, ...admin }), "yes", `${verb}: an admin at the machine`);
+    assert.strictEqual(decide(services, { ...ours, ...admin, ...overSsh }), "yes", `${verb}: an admin over SSH`);
+    assert.strictEqual(decide(services, ours), "yes", `${verb}: anyone at the machine`);
+    assert.strictEqual(decide(services, { ...ours, ...overSsh }), null, `${verb}: a non-admin over SSH still asks`);
+    assert.strictEqual(decide(services, { ...ours, active: false }), null, `${verb}: an inactive session still asks`);
+}
+// Nothing else about services: no other one, and no other way to handle this one.
+for (const details of [
+    { unit: "sshd.service", verb: "start" },
+    { unit: "monolith-delta.service.d", verb: "start" },
+    { unit: "xmonolith-delta.service", verb: "start" },
+    { unit: "monolith-delta.service", verb: "restart" },
+    { unit: "monolith-delta.service", verb: "set-property" },
+    { unit: "monolith-delta.service" },
+    { verb: "start" },
+    {},
+]) {
+    assert.strictEqual(decide(services, { ...details, ...admin }), null, `must not be granted: ${JSON.stringify(details)}`);
+}
+assert.strictEqual(decide("org.freedesktop.systemd1.manage-unit-files",
+    { unit: "monolith-delta.service", verb: "start", ...admin }), null, "unit files must not be granted");
 
 // Everything that changes more than the next build still asks.
 for (const id of [

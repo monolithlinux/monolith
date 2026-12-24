@@ -1,0 +1,25 @@
+[Unit]
+Description=Fetch what changed in the next build of Monolith
+Documentation=https://github.com/monolithlinux/monolith/blob/main/docs/commands.md#smaller-downloads
+# monolith update and the daily update start this and then let rpm-ostree do
+# the update, whatever came of it. Masking it turns deltas off.
+ConditionPathExists=/run/ostree-booted
+
+[Service]
+Type=oneshot
+# The program is /usr/libexec/libostree/ext/ostree-monolith-delta, which says
+# why ostree starts it.
+ExecStart=/usr/bin/ostree monolith-delta
+# It opens /sysroot for writing, in a view of the mounts only it has.
+PrivateMounts=yes
+# What it downloads goes away with it, however it ends.
+PrivateTmp=yes
+ProtectHome=yes
+# monolith update reads how far it is from here.
+RuntimeDirectory=monolith-delta
+RuntimeDirectoryPreserve=yes
+# When a delta didn't work out here, it remembers that for a few days.
+StateDirectory=monolith-delta
+# Putting layers together keeps the processor busy for a minute or two.
+Nice=10
+TimeoutStartSec=3h

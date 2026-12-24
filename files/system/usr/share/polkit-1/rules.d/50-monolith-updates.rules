@@ -4,6 +4,9 @@
 // back, installing packages and changing boot settings still ask for an
 // administrator's password.
 //
+// monolith-delta.service is part of the download: it fetches what changed in
+// that next build. Starting and stopping it is all this allows with services.
+//
 // Administrators (wheel) can update from anywhere, SSH included. Everyone else
 // can update while sitting at the machine, as Flatpak already allows for apps.
 // polkit runs this with an ES5 engine, so no let, const or arrow functions.
@@ -16,7 +19,10 @@ polkit.addRule(function (action, subject) {
         "org.freedesktop.Flatpak.appstream-update",
         "org.freedesktop.Flatpak.metadata-update"
     ];
-    if (updates.indexOf(action.id) < 0) {
+    var delta = action.id == "org.freedesktop.systemd1.manage-units"
+        && action.lookup("unit") == "monolith-delta.service"
+        && ["start", "stop"].indexOf(action.lookup("verb")) >= 0;
+    if (updates.indexOf(action.id) < 0 && !delta) {
         return polkit.Result.NOT_HANDLED;
     }
     if (subject.isInGroup("wheel") || (subject.local && subject.active)) {

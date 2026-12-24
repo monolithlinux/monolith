@@ -16,9 +16,9 @@ A run that gets through every step is recorded for the login reminder,
 `monolith status` and the greeting.
 
 Tests point these at stand-ins: MONOLITH_OS_RELEASE, MONOLITH_LOGOS,
-MONOLITH_OSTREE_BOOTED, MONOLITH_STAGED, MONOLITH_PROC, FLATPAK_USER_DIR,
-FLATPAK_SYSTEM_DIR, and MONOLITH_UPDATE_POLL, the seconds between checks while
-waiting.
+MONOLITH_OSTREE_BOOTED, MONOLITH_STAGED, MONOLITH_DELTA_REPORT, MONOLITH_PROC,
+FLATPAK_USER_DIR, FLATPAK_SYSTEM_DIR, and MONOLITH_UPDATE_POLL, the seconds
+between checks while waiting.
 """
 import ast
 import codecs
@@ -52,6 +52,10 @@ OSTREE_BOOTED = Path(os.environ.get("MONOLITH_OSTREE_BOOTED") or "/run/ostree-bo
 # ostree writes this file when it sets a downloaded build up for the next
 # restart, and keeps it until then.
 STAGED = Path(os.environ.get("MONOLITH_STAGED") or "/run/ostree/staged-deployment")
+# This service fetches only what changed in the next build, where it can, and
+# keeps how far it is in a file.
+DELTA_SERVICE = "monolith-delta.service"
+DELTA_REPORT = Path(os.environ.get("MONOLITH_DELTA_REPORT") or "/run/monolith-delta/report.json")
 POLL = float(os.environ.get("MONOLITH_UPDATE_POLL") or 3)
 HOME = Path.home()
 STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
@@ -684,10 +688,11 @@ class Session:
     def which(name):
         return shutil.which(name)
 
-    def run(self, argv, parse=None, env=None):
+    def run(self, argv, parse=None, env=None, watch=None):
         """Run a program for the current step, showing its latest line under the
-        step. ENV changes its environment; None takes a variable away. Returns
-        its exit code and output lines."""
+        step. ENV changes its environment; None takes a variable away. WATCH is
+        called while it runs, for progress that isn't in its output. Returns its
+        exit code and output lines."""
         argv = [str(a) for a in argv]
         self.log.command(argv)
         start = time.monotonic()
@@ -744,6 +749,8 @@ class Session:
                             pass
                         sent = number + 1
                         signalled_at = signalled_at or now
+            if watch:
+                watch()
             self.tick()
         selector.close()
         partial += decoder.decode(b"", final=True)
@@ -1059,6 +1066,11 @@ def major_changes(changed, count, room=48):
     return text
 
 
+def amount(size):
+    """A download's size in words, the way rpm-ostree writes it."""
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+
+
 def ostree_status(session):
     code, out = session.capture(["rpm-ostree", "status", "--json"], timeout=60)
     if code != 0:
@@ -1076,6 +1088,8 @@ class System(Step):
     def __init__(self):
         super().__init__()
         self.size = ""
+        self.delta = {}  # what DELTA_SERVICE said last in this run
+        self.building = None  # when it began to put the build together
 
     def ready(self, session):
         return OSTREE_BOOTED.exists() and bool(session.which("rpm-ostree"))
@@ -1085,7 +1099,7 @@ class System(Step):
 
     def run(self, session):
         lines, code = [], 0
-        for _attempt in range(3):
+        for attempt in range(3):
             status = self.wait_until_idle(session)
             if isinstance(status, Result):
                 return status
@@ -1099,7 +1113,12 @@ class System(Step):
                     return self.waits(session, booted, pending)
                 return Result(WARN, f"Paused on the build from {nice_date(tag)}",
                               ["For the newest build, run: monolith rollback latest"])
-            self.detail, self.fraction = "Checking for a new build", 0.02
+            if attempt == 0:
+                self.detail, self.fraction = "Checking for a new build", 0.02
+                if ours:
+                    self.fetch_delta(session)
+                if session.abort:
+                    return Result(STOPPED, "Stopped")
             code, lines = session.run(["rpm-ostree", "upgrade", "--unchanged-exit-77"], parse=self.progress)
             # Another update can start between the check and ours.
             if code in (0, 77) or session.stop or session.abort or not any("Transaction in progress" in l for l in lines):
@@ -1112,9 +1131,58 @@ class System(Step):
         notes = []
         if ours and tag.startswith("pr-"):
             notes.append(f"A test build from pull request {tag[3:].split('-')[0]}")
+        if code == 0 and self.fetched():
+            notes.append(f"Downloaded {amount(self.delta['size'])} instead of {amount(self.delta['instead'])}")
         if pending := waiting_build(ostree_status(session)):
             return self.waits(session, booted, pending, notes, lines if code == 0 else None)
         return Result(OK, "Up to date", notes)
+
+    def fetch_delta(self, session):
+        """Have DELTA_SERVICE bring what changed in the next build, which is a
+        much smaller download than rpm-ostree's. rpm-ostree still does the
+        update and fetches what isn't there, so nothing depends on this."""
+        before = self.report_time()
+
+        def look():
+            # The file can still be there from an earlier run.
+            if self.report_time() != before:
+                try:
+                    said = json.loads(DELTA_REPORT.read_text())
+                    self.delta_progress(**said)
+                    self.delta = said
+                except Exception:  # Whatever is in there, the update goes on.
+                    pass
+
+        session.run(["systemctl", "--no-ask-password", "start", DELTA_SERVICE], watch=look)
+        self.bar, self.sub = None, ""
+        if session.abort:
+            # systemctl has gone, but what it started hasn't.
+            subprocess.run(["systemctl", "--no-ask-password", "--no-block", "stop", DELTA_SERVICE],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+        if why := self.delta.get("why"):
+            session.log.write(f"{DELTA_SERVICE}: {why}\n")
+
+    @staticmethod
+    def report_time():
+        try:
+            return DELTA_REPORT.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def fetched(self):
+        return self.delta.get("state") == "done"
+
+    def delta_progress(self, state, received=0, size=0, instead=0, **_more):
+        if state == "fetching":
+            self.detail, self.bar = "Downloading what changed", received / size
+            self.sub = f"{amount(received)} of {amount(size)}, instead of {amount(instead)}"
+            self.fraction = max(self.fraction or 0, 0.05 + 0.45 * self.bar)
+        elif state == "building":
+            self.detail, self.bar = "Putting the new build together", None
+            self.sub = "This takes a minute or two"
+            self.building = self.building or time.monotonic()
+            passed = time.monotonic() - self.building
+            self.fraction = max(self.fraction or 0, 0.5 + 0.35 * (1 - math.exp(-passed / 60)))
 
     def waits(self, session, booted, pending, notes=(), upgrade=None):
         """A build waits for the next restart. UPGRADE is what rpm-ostree printed
@@ -1152,7 +1220,9 @@ class System(Step):
                 return Result(FAIL, "rpm-ostree has been busy with another task for an hour")
 
     def progress(self, line, final):
-        if line.startswith("Pulling manifest"):
+        if self.fetched() and line.startswith(("Pulling manifest", "Importing")):
+            self.sub = ""  # It finds the layers, so this is still the same build being put together.
+        elif line.startswith("Pulling manifest"):
             self.detail = "Checking for a new build"
         elif line.startswith("Importing"):
             self.detail, self.fraction = "Downloading the new build", max(self.fraction or 0, 0.05)
@@ -1161,7 +1231,7 @@ class System(Step):
         elif match := re.match(r"\[(\d+)/(\d+)\]", line):
             k, n = int(match.group(1)), max(1, int(match.group(2)))
             done = k if line.endswith("done") else k - 1
-            self.fraction = 0.05 + 0.85 * min(1.0, done / n)
+            self.fraction = max(self.fraction or 0, 0.05 + 0.85 * min(1.0, done / n))
             self.bar = min(1.0, done / n)
             self.sub = f"Layer {k} of {n}" + (f" {SYM['dot']} {self.size} in all" if self.size else "")
         elif line.startswith("Staging deployment"):

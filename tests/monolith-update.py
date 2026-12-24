@@ -51,8 +51,13 @@ case "$1" in
       0)
         echo "Pulling manifest: ostree-image-signed:docker://ghcr.io/monolithlinux/kde:latest"
         echo "Importing: ostree-image-signed:docker://ghcr.io/monolithlinux/kde:latest (digest: sha256:abc)"
-        echo "ostree chunk layers needed: 3 (846.2 MB)"
-        for k in 1 2 3; do printf '[%s/3] Fetching ostree chunk sha256:%s (282.1 MB)...' "$k" "$k"; sleep "${DELAY:-0}"; echo done; done
+        # A delta has brought the layers, or they come now.
+        if [[ "$(cat "$SCENARIO/delta" 2>/dev/null)" == *'"done"'* ]]; then
+          sleep "${DELAY:-0}"
+        else
+          echo "ostree chunk layers needed: 3 (846.2 MB)"
+          for k in 1 2 3; do printf '[%s/3] Fetching ostree chunk sha256:%s (282.1 MB)...' "$k" "$k"; sleep "${DELAY:-0}"; echo done; done
+        fi
         echo "Staging deployment...done"
         echo "  Upgraded: kernel-cachyos 6.17.1-1.fc44 -> 6.17.2-1.fc44"
         echo "            mesa-dri-drivers 25.2.4-1.fc44 -> 25.2.5-1.fc44"
@@ -115,6 +120,17 @@ if [ "$1 $2" = "is-active --quiet" ] || [ "$2 $3" = "is-active --quiet" ]; then
   n="$(cat "$SCENARIO/active-$unit" 2>/dev/null || echo 0)"
   [ "$n" -gt 0 ] && { echo $((n - 1)) >"$SCENARIO/active-$unit"; exit 0; }
   exit 3
+fi
+if [ "$*" = "--no-ask-password start monolith-delta.service" ]; then
+  # An image without the service: systemctl finds no such unit.
+  [ -e "$SCENARIO/delta" ] || exit 5
+  # The service writes how far it is into its file, a line of this at a time.
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >"$MONOLITH_DELTA_REPORT.new"
+    mv "$MONOLITH_DELTA_REPORT.new" "$MONOLITH_DELTA_REPORT"
+    sleep "${TICK:-0}"
+  done <"$SCENARIO/delta"
+  exit "$(cat "$SCENARIO/delta-exit" 2>/dev/null || echo 0)"
 fi''',
     "fwupdmgr": r'''
 case "$1" in
@@ -149,7 +165,7 @@ esac''',
 }
 
 # What the stand-ins and the terminal tests run besides the stand-ins.
-UTILS = ("cat", "sleep", "touch", "stty")
+UTILS = ("cat", "sleep", "touch", "stty", "mv")
 
 CATALOG = r'''
 printf 'software %s progress=%s locale=%s language=%s\n' "$*" "${MONOLITH_PROGRESS:-}" "${LC_ALL:-}" "${LANGUAGE:-}" >>"$CALLS"
@@ -229,6 +245,16 @@ REAL_FLATPAK_FAILURE = "\n".join([
 FLATPAK_NAMES = "org.test.Hello\tstable\tHello World\norg.test.Paint\tstable\tPaint Studio\norg.test.Platform\t1\tTest Platform\n"
 
 
+# What monolith-delta.service says while it brings the next build, in order.
+DELTA_SIZES = {"size": 284_000_000, "instead": 1_060_000_000}
+DELTA = [{"state": "looking"},
+         {"state": "fetching", "received": 0, **DELTA_SIZES},
+         {"state": "fetching", "received": 71_000_000, **DELTA_SIZES},
+         {"state": "fetching", "received": 213_000_000, **DELTA_SIZES},
+         {"state": "building", "number": 1, "count": 1, **DELTA_SIZES},
+         {"state": "done", **DELTA_SIZES}]
+
+
 class World:
     """A home, a /usr and stand-ins for one test."""
 
@@ -285,6 +311,11 @@ class World:
     def flag(self, name, text=""):
         self.write(self.scenario / name, text)
 
+    def delta(self, *said, code=0):
+        """monolith-delta.service says these things, then ends with CODE."""
+        self.flag("delta", "".join(json.dumps(line) + "\n" for line in said))
+        self.flag("delta-exit", str(code))
+
     def catalog_app(self):
         self.write(self.home / ".local/state/monolith/software/sidra.managed", "1.4.2\n")
 
@@ -306,6 +337,7 @@ class World:
             "SCENARIO": str(self.scenario), "MONOLITH_OS_RELEASE": str(self.root / "os-release"),
             "MONOLITH_LOGOS": str(LOGOS), "MONOLITH_OSTREE_BOOTED": str(self.root / "ostree-booted"),
             "MONOLITH_STAGED": str(self.root / "staged-deployment"),
+            "MONOLITH_DELTA_REPORT": str(self.root / "delta.json"),
             # An empty stand-in, so no test depends on the terminal it runs in.
             "MONOLITH_PROC": str(self.root / "proc"),
             "FLATPAK_SYSTEM_DIR": str(self.root / "var/lib/flatpak"), "MONOLITH_UPDATE_POLL": "0.05",
@@ -421,7 +453,7 @@ def replay(module, step, outputs, captures=(), peek=None):
     OUTPUTS and CAPTURES are (start of the command, exit code, text); PEEK(line,
     step) sees the step after each line. Returns the session."""
     class Session(module.Session):
-        def run(self, argv, parse=None, env=None):
+        def run(self, argv, parse=None, env=None, watch=None):
             words = " ".join(map(str, argv))
             self.ran.append((words, env))
             code, text = next(((c, t) for start, c, t in outputs if words.startswith(start)), (0, ""))
@@ -629,6 +661,116 @@ def system_update_cases(w):
     code, out, _ = w.run("--only", "system")
     has(out, "44.20261101.0 is ready", "New: Kernel 6.17.2", "A test build from pull request 76")
     expect(out.index("New: Kernel") < out.index("A test build"), "the build's own line isn't last", out)
+
+
+START_DELTA = "systemctl --no-ask-password start monolith-delta.service"
+STOP_DELTA = "systemctl --no-ask-password --no-block stop monolith-delta.service"
+UPGRADE = "rpm-ostree upgrade --unchanged-exit-77"
+
+
+@test
+def what_changed_comes_before_the_update(w):
+    w.delta(*DELTA)
+    code, out, _ = w.run("--only", "system")
+    expect(code == 0, f"exit {code}", out)
+    has(out, "44.20261101.0 is ready", "New: Kernel 6.17.2", "Downloaded 284 MB instead of 1.1 GB")
+    calls = w.calls()
+    expect([c for c in calls if c in (START_DELTA, UPGRADE)] == [START_DELTA, UPGRADE], "the order", "\n".join(calls))
+    expect(STOP_DELTA not in calls, "stopped a service that was done", "\n".join(calls))
+
+
+@test
+def the_update_doesnt_need_a_delta(w):
+    def update(name):
+        (w.scenario / "upgraded").unlink(missing_ok=True)
+        w.calls_file.unlink(missing_ok=True)
+        code, out, _ = w.run("--only", "system")
+        expect(code == 0, f"{name}: exit {code}", out)
+        has(out, "44.20261101.0 is ready", "New: Kernel 6.17.2")
+        expect("instead of" not in out, f"{name}: said it saved something", out)
+        expect(UPGRADE in w.calls(), f"{name}: no update", "\n".join(w.calls()))
+        return (w.home / ".local/state/monolith/update/latest.log").read_text()
+
+    update("an image without the service")
+    w.delta({"state": "looking"}, {"state": "none", "why": "No deltas lead from here."})
+    has(update("no delta"), "monolith-delta.service: No deltas lead from here.")
+    w.delta(*DELTA[:4], {"state": "failed", "why": "Nothing came in."}, code=1)
+    has(update("a delta that fails"), "monolith-delta.service: Nothing came in.")
+    # Killed half-way, so the file still says it's downloading.
+    w.delta(*DELTA[:4], code=1)
+    update("a service that was killed")
+    # This one ended before it wrote anything. What an earlier run said is still there.
+    w.write(w.root / "delta.json", json.dumps(DELTA[-1]))
+    w.delta(code=1)
+    update("a file from an earlier run")
+    for text in ("not JSON", "[1]", "{}", '{"state": "fetching"}'):
+        w.write(w.scenario / "delta", text + "\n")
+        update(f"{text} in the file")
+
+
+@test
+def deltas_are_for_the_newest_build_of_monolith(w):
+    w.delta(*DELTA)
+    for reference in ("ostree-image-signed:docker://ghcr.io/monolithlinux/kde:20261030",
+                      "ostree-unverified-registry:ghcr.io/ublue-os/aurora:latest", None):
+        (w.scenario / "upgraded").unlink(missing_ok=True)
+        w.status(dict(BOOTED, **{"container-image-reference": reference}))
+        code, out, _ = w.run("--only", "system")
+        expect(code == 0, f"{reference}: exit {code}", out)
+        expect(START_DELTA not in w.calls(), f"{reference}: looked for a delta", "\n".join(w.calls()))
+
+
+@test
+def ctrl_c_while_a_delta_comes_in(w):
+    w.delta(*DELTA)
+    # Once: this step still finishes.
+    code, text = w.run_tty("--only", "system", interrupt=START_DELTA, TICK="0.3")
+    has(plain(text.split("\x1b[?1049l")[-1]), "44.20261101.0 is ready", "Downloaded 284 MB instead of 1.1 GB")
+    expect(STOP_DELTA not in w.calls(), "stopped the service", "\n".join(w.calls()))
+    # Twice: the service stops too, and no update starts after it.
+    w.calls_file.unlink()
+    (w.scenario / "upgraded").unlink()
+    start = time.monotonic()
+    code, text = w.run_tty("--only", "system", interrupt=START_DELTA, after=2, TICK="3")
+    expect(code == 130, f"exit {code}", text)
+    expect(time.monotonic() - start < 6, "waited for the delta")
+    has(plain(text.split("\x1b[?1049l")[-1]), "Stopped")
+    expect(w.calls()[-1] == STOP_DELTA and UPGRADE not in w.calls(), "stopping now", "\n".join(w.calls()))
+
+
+@test
+def the_step_shows_the_delta(w):
+    module = load_module(w.env())
+    step, seen = module.System(), []
+    for said in DELTA:
+        step.delta_progress(**said)
+        seen.append((step.detail, step.bar, step.sub))
+        expect(0 <= (step.fraction or 0) < 0.9, f"the step's share: {step.fraction}")
+    downloading = "Downloading what changed"
+    expect(seen[1:5] == [
+        (downloading, 0, "0 MB of 284 MB, instead of 1.1 GB"),
+        (downloading, 0.25, "71 MB of 284 MB, instead of 1.1 GB"),
+        (downloading, 0.75, "213 MB of 284 MB, instead of 1.1 GB"),
+        ("Putting the new build together", None, "This takes a minute or two")], "what it shows", str(seen))
+    # The overall progress only goes up, with several deltas in a row too.
+    shares = []
+    for state, received in (("fetching", 0), ("fetching", 140), ("building", 0), ("fetching", 150), ("fetching", 284), ("building", 0)):
+        step.delta_progress(state=state, received=received * 1_000_000, **DELTA_SIZES)
+        shares.append(step.fraction)
+    expect(shares == sorted(shares), "the progress goes back", str(shares))
+    # rpm-ostree then finds the layers, so it isn't "downloading the new build" once more.
+    step = module.System()
+    outputs = [("rpm-ostree upgrade", 0, "Pulling manifest: x\nImporting: x\nStaging deployment...done")]
+    status = [("rpm-ostree status", 0, json.dumps({"deployments": [BOOTED]}))]
+    details = []
+
+    def fetched(session):
+        step.delta = DELTA[-1]
+        step.detail = "Putting the new build together"
+
+    step.fetch_delta = fetched
+    replay(module, step, outputs, status, lambda line, step: details.append(step.detail))
+    expect(details == ["Putting the new build together"] * 2 + ["Setting it up for the next restart"], "after a delta", str(details))
 
 
 @test
@@ -1454,6 +1596,8 @@ def main():
         w = World()
         w.everything()
         w.flag("firmware-update")
+        share = {"state": "fetching", **DELTA_SIZES}
+        w.delta(DELTA[0], *(dict(share, received=part * 23_600_000) for part in range(13)), *[DELTA[-2]] * 8, DELTA[-1])
         for scenario in sys.argv[2:]:
             name, _, text = scenario.partition("=")
             w.flag(name, text + "\n")
