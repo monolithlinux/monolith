@@ -87,6 +87,14 @@ done
 %end
 EOF
 
+# Anaconda runs systemd-tmpfiles with --root=/mnt/sysroot. Since systemd 262
+# that fails when /mnt is a symlink, as it is in the image, and the install
+# stops there. Fedora's own live media have a real /mnt.
+if [ -L /mnt ]; then
+    rm /mnt
+    mkdir -m 0755 /mnt
+fi
+
 # Materialize /opt links normally created by boot-time tmpfiles.
 if [ -d /usr/lib/opt ]; then
     mkdir -p /var/opt
