@@ -28,6 +28,12 @@ fi
 sed -i "s/^livesys_session=.*/livesys_session=${variant_id}/" /etc/sysconfig/livesys
 systemctl enable livesys.service livesys-late.service
 
+# Fedora's COSMIC session pins COSMIC Store to the dock. Monolith doesn't have
+# that app, and COSMIC keeps showing a pin whose app is missing.
+if [ "${variant_id}" = cosmic ]; then
+    sed -i '/com\.system76\.CosmicStore/d' /usr/libexec/livesys/sessions.d/livesys-cosmic
+fi
+
 # Live sessions forget dismissals on every boot; keep Monolith News manual there.
 rm -f /etc/xdg/autostart/monolith-news.desktop
 
