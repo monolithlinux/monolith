@@ -5,3 +5,6 @@ text/html=brave-origin-nightly.desktop
 application/xhtml+xml=brave-origin-nightly.desktop
 x-scheme-handler/http=brave-origin-nightly.desktop
 x-scheme-handler/https=brave-origin-nightly.desktop
+# Flectar Mail opens email links. Computers set up with Thunderbird still have
+# it, and without this line many programs there would open that instead.
+x-scheme-handler/mailto=com.flectar.mail.desktop

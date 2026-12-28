@@ -7,6 +7,7 @@ they update along with Monolith.
 - [Startup screen](#startup-screen)
 - [The terminal](#the-terminal)
 - [Browsers](#browsers)
+- [Email](#email)
 - [OpenDeck](#opendeck)
 - [Node.js](#nodejs)
 - [Waywallen wallpapers](#waywallen-wallpapers)
@@ -142,6 +143,27 @@ Applications** in your desktop's settings.
 Helium is still in beta. It has no password manager and no sync of its own, so
 use your password manager's extension. Extensions from the Chrome Web Store
 work in it.
+
+## Email
+
+Monolith comes with [Flectar Mail](https://flectar.com/mail/), an app for mail,
+calendars and contacts. Email links open in it.
+
+It's still in beta, and some messages may not look right yet. Gmail accounts
+need an [app password](https://support.google.com/accounts/answer/185833) for
+now, and Google only offers those with 2-Step Verification turned on.
+
+Monolith used to come with Thunderbird. If you already have it, it stays on your
+computer and keeps updating. If you don't, you can install it from Bazaar. To
+have email links open in Thunderbird, pick it as the email app under **Default
+Applications** in your desktop's settings.
+
+To move from Thunderbird to Flectar Mail, choose **Import accounts and mail** on
+its first screen. It brings over your accounts, but not your passwords.
+
+New versions of Flectar Mail arrive with Monolith updates. It may tell you about
+one before it reaches you; you can turn that check off in its settings, under
+**About**.
 
 ## OpenDeck
 

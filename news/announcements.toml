@@ -28,6 +28,34 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-27-flectar-mail"
+date = 2026-12-27
+title = "Flectar Mail is now Monolith's email app"
+category = "Monolith"
+body = """
+Monolith now comes with Flectar Mail instead of Thunderbird. It's a new, open
+source app for mail, calendars and contacts. It arrives with your next update
+and restart, and you'll find it in the app launcher.
+
+If you already have Thunderbird, it stays on your computer with your mail and
+settings. Email links will open in Flectar Mail, though. To keep them in
+Thunderbird, pick it as the email app under **Default Applications** in your
+desktop's settings.
+
+If you'd like to switch, choose **Import accounts and mail** on Flectar Mail's
+first screen. It brings over your Thunderbird accounts, but not your passwords.
+
+Flectar Mail is still in beta, so some messages may not look right yet. Gmail
+accounts need an app password from Google for now. It updates along with
+Monolith, and it may tell you about a new version before that reaches you.
+"""
+note = "Not in the app launcher yet? Update Monolith and reboot first."
+links = [
+  { label = "Flectar Mail", url = "https://flectar.com/mail/" },
+  { label = "Email in Monolith", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#email" },
+]
+
+[[announcements]]
 id = "2026-12-16-helium-browser"
 date = 2026-12-16
 title = "Helium is now included as a second browser"
