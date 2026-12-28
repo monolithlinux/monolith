@@ -220,6 +220,21 @@ modules:
         # Distrobox replaces toolbox.
         - toolbox
 
+  # Flectar Mail, the email app, from Flectar's own signed repository. No weak
+  # dependencies: it recommends gnome-keyring, which every login would then
+  # start next to KWallet (oo7 on COSMIC), and only one of them can answer
+  # when an app saves a password.
+  - type: dnf
+    repos:
+      files:
+        - https://flectar.github.io/mail/rpm/flectar-mail.repo
+      keys:
+        - https://flectar.github.io/mail/rpm/RPM-GPG-KEY-flectar-mail
+    install:
+      install-weak-deps: false
+      packages:
+        - flectar-mail
+
   # Node.js 24 LTS and npm, for Node-based tools and OpenDeck's Stream Deck
   # plugins. The -bin packages provide the plain node and npm commands, and
   # full-i18n the locale data that Intl needs beyond English. Weak
@@ -363,7 +378,6 @@ modules:
           - io.github.Faugus.faugus-launcher
           - com.system76.Popsicle
           - com.github.tchx84.Flatseal
-          - org.mozilla.Thunderbird
           - com.yubico.yubioath
       - scope: user
         notify: false
@@ -496,6 +510,23 @@ modules:
         # The validator passes an entry without a command, so look for it.
         command -v "$(sed -n '/^Exec=/{s/^Exec=\([^ ]*\).*/\1/p;q}' /usr/share/applications/helium.desktop)"
         test -s /usr/share/icons/hicolor/256x256/apps/helium.png
+      - |
+        # Fail the build if Flectar Mail misses a library, its launcher entry
+        # is broken, or email links don't go to it. Its RPM is built on Fedora
+        # 43, and the app has no --version to run, so ldd does the looking.
+        # The first line it prints says which Flectar Mail a build has.
+        set -euxo pipefail
+        rpm -q flectar-mail
+        libraries="$(ldd /usr/bin/flectar-mail)"
+        if grep -F 'not found' <<<"$libraries"; then exit 1; fi
+        entry=/usr/share/applications/com.flectar.mail.desktop
+        desktop-file-validate "$entry"
+        # The validator passes an entry without a command, so look for it.
+        command -v "$(sed -n '/^Exec=/{s/^Exec=\([^ ]*\).*/\1/p;q}' "$entry")"
+        test -s /usr/share/icons/hicolor/scalable/apps/com.flectar.mail.svg
+        grep -Fx "x-scheme-handler/mailto=${entry##*/}" /etc/xdg/mimeapps.list
+        # The keyring it recommends stays out; see where it's installed.
+        if rpm -q gnome-keyring; then exit 1; fi
       - |
         # Install Pure system-wide without a runtime plugin manager.
         set -euxo pipefail
