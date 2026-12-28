@@ -29,6 +29,15 @@ for edition in "${editions[@]}"; do
     [[ "$(awk '/^name:/{print $2; exit}' "recipes/recipe-${edition}.yml")" == "$edition" ]] ||
         { printf 'recipe-%s.yml builds an image of another name\n' "$edition" >&2; exit 1; }
 done
+# Every edition has an ISO: one can be asked for by hand, and the monthly run
+# makes all of them.
+iso=.github/workflows/generate-iso.yml
+choices="$(awk '/^        options:$/{found=1; next} found && /^          - /{print $2; next} {found=0}' "$iso")"
+[[ "$choices" == "$all"$'\nall' ]] ||
+    { printf 'generate-iso.yml offers other editions than the recipes: %s\n' "${choices//$'\n'/ }" >&2; exit 1; }
+printf -v every '"%s",' "${editions[@]}"
+grep -qF "echo 'images=[${every%,}]' " "$iso" ||
+    { printf 'generate-iso.yml leaves editions out of the monthly ISOs\n' >&2; exit 1; }
 # A desktop's files rebuild its two editions, and the NVIDIA layer rebuilds
 # every NVIDIA edition.
 check recipes/kde.yml "$kde"

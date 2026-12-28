@@ -16,6 +16,8 @@ on:
         options:
           - kde
           - kde-nvidia
+          - cosmic
+          - cosmic-nvidia
           - all
       tag:
         description: Published image tag to base the ISO on
@@ -40,7 +42,7 @@ jobs:
           set -euo pipefail
           # Keep this list in sync with workflow_dispatch choices.
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.image }}" = "all" ]; then
-            echo 'images=["kde","kde-nvidia"]' >> "${GITHUB_OUTPUT}"
+            echo 'images=["kde","kde-nvidia","cosmic","cosmic-nvidia"]' >> "${GITHUB_OUTPUT}"
           else
             echo 'images=["${{ inputs.image }}"]' >> "${GITHUB_OUTPUT}"
           fi
