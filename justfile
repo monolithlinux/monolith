@@ -41,3 +41,18 @@ generate-iso image="ghcr.io/monolithlinux/kde:latest":
         -v ./.iso:/output \
         quay.io/fedora/fedora:latest \
         bash /src/build_iso.sh
+
+# Build the small installer ISO, which asks for the edition, into .iso/.
+generate-installer-iso:
+    mkdir -p .iso
+    sudo podman build \
+        --cap-add sys_admin --security-opt label=disable --squash \
+        -t localhost/monolith-live:latest \
+        -f iso/installer/Containerfile .
+    sudo podman run --rm \
+        --cap-add sys_admin --security-opt label=disable \
+        -v ./iso/build_iso.sh:/src/build_iso.sh:ro \
+        --mount type=image,source=localhost/monolith-live:latest,dst=/rootfs \
+        -v ./.iso:/output \
+        quay.io/fedora/fedora:latest \
+        bash /src/build_iso.sh

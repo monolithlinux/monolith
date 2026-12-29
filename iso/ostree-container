@@ -1,0 +1,48 @@
+#!/usr/bin/bash
+# On the live system of Monolith's ISOs, in place of Fedora's link to bootc:
+# `ostree container` runs this.
+#
+# Fedora's installer starts the download once, after it has erased the disk. If the
+# connection dropped for a few minutes, that was the end of the installation, with
+# nothing on the computer. This starts it again. The parts that have arrived stay on
+# the new disk, so every try goes on where the last one stopped.
+
+# bootc goes by the name it is started with.
+if [ "$1 $2 $3" != "container image deploy" ]; then
+    exec -a ostree-container /usr/bin/bootc "$@"
+fi
+
+for argument; do
+    case $argument in
+        --sysroot=*) disk=${argument#*=} ;;
+    esac
+done
+# How much is on the new disk, in KiB.
+arrived() {
+    df --output=used "${disk:-/}" | tail -n 1
+}
+
+# When the installer is closed in the middle of it, the download ends too.
+trap 'kill "$running" 2>/dev/null; exit 143' HUP INT TERM
+
+# Give up after 40 tries in a row that brought nothing: ten minutes or more.
+tries=0
+before=$(arrived)
+while :; do
+    (exec -a ostree-container /usr/bin/bootc "$@") &
+    running=$!
+    wait "$running" && exit 0
+    status=$?
+
+    now=$(arrived)
+    if [ "$now" -gt $((before + 1024)) ]; then
+        before=$now
+        tries=0
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 40 ] || exit "$status"
+    echo "The download stopped. Trying again in 15 seconds." >&2
+    sleep 15 &
+    running=$!
+    wait "$running"
+done

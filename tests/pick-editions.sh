@@ -29,15 +29,19 @@ for edition in "${editions[@]}"; do
     [[ "$(awk '/^name:/{print $2; exit}' "recipes/recipe-${edition}.yml")" == "$edition" ]] ||
         { printf 'recipe-%s.yml builds an image of another name\n' "$edition" >&2; exit 1; }
 done
-# Every edition has an ISO: one can be asked for by hand, and the monthly run
-# makes all of them.
+# Every edition has an ISO, and so has the installer that asks for one: each can
+# be asked for by hand, and the monthly run makes all of them.
 iso=.github/workflows/generate-iso.yml
 choices="$(awk '/^        options:$/{found=1; next} found && /^          - /{print $2; next} {found=0}' "$iso")"
-[[ "$choices" == "$all"$'\nall' ]] ||
+[[ "$choices" == "$all"$'\ninstaller\nall' ]] ||
     { printf 'generate-iso.yml offers other editions than the recipes: %s\n' "${choices//$'\n'/ }" >&2; exit 1; }
-printf -v every '"%s",' "${editions[@]}"
+printf -v every '"%s",' "${editions[@]}" installer
 grep -qF "echo 'images=[${every%,}]' " "$iso" ||
     { printf 'generate-iso.yml leaves editions out of the monthly ISOs\n' >&2; exit 1; }
+# The installer runs on the Fedora that Monolith KDE is built on.
+base="$(awk '$1 == "base-image:" {name = $2} $1 == "image-version:" {version = $2} END {print name ":" version}' recipes/recipe-kde.yml)"
+grep -qxF "FROM $base" iso/installer/Containerfile ||
+    { printf 'iso/installer/Containerfile should start from %s, as Monolith KDE does\n' "$base" >&2; exit 1; }
 # A desktop's files rebuild its two editions, and the NVIDIA layer rebuilds
 # every NVIDIA edition.
 check recipes/kde.yml "$kde"
@@ -50,6 +54,7 @@ check files/system/usr/bin/monolith "$all"
 check unknown-file "$all"
 check README.md ''
 check iso/build.sh ''
+check iso/installer/prepare.sh ''
 check .github/workflows/generate-iso.yml ''
 check .github/workflows/generate_release.yml ''
 check .github/workflows/check-app-downloads.yml ''

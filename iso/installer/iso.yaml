@@ -1,0 +1,15 @@
+# titanoboa container-native ISO contract v0.1.0, as in ../iso.yaml. The label
+# must match each root=live:CDLABEL argument.
+label: "Monolith-Installer"
+# Monolith's own setting, for build_iso.sh: pack this ISO as small as it goes.
+small: true
+grub2:
+  timeout: 10
+  default: 0
+  entries:
+    - name: "Install Monolith"
+      linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=Monolith-Installer enforcing=0 rd.live.image"
+      initrd: "/images/pxeboot/initrd.img"
+    - name: "Install Monolith (Safe Graphics)"
+      linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=Monolith-Installer enforcing=0 rd.live.image nomodeset"
+      initrd: "/images/pxeboot/initrd.img"

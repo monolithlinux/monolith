@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Install Monolith
+Comment=Pick an edition and install it on this computer
+Exec=monolith-installer
+Icon=monolith-logo
+Terminal=false
+StartupNotify=true
+StartupWMClass=liveinst
+NoDisplay=true
+Categories=System;
