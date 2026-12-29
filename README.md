@@ -43,6 +43,9 @@ Kinoite, by switching ("rebasing") it to the Monolith image. For a COSMIC
 edition, start from Fedora COSMIC Atomic. Replace `<edition>` below with the
 image name from the table.
 
+Your processor needs AVX2, or Monolith won't start. Most processors made since 2015
+have it, but many Celerons and Pentiums don't.
+
 1. Switch to the image once without signature checks. This installs Monolith's
    signing policy:
 

@@ -239,7 +239,12 @@ the default settings it's missing, and rebuilds its font cache.
 
 `monolith enroll-secure-boot-key` lets Secure Boot trust Monolith's kernel and
 NVIDIA driver. Restart afterwards, choose **Enroll MOK → Continue** in the
-MokManager screen, and type `monolith` as the password.
+MokManager screen, and type `monolith` as the password. The screen reads your keys
+as on a US keyboard.
+
+If you miss that screen, run the command again. When Monolith doesn't start
+without the key, turn Secure Boot off in your computer's firmware settings first,
+and back on once the key is enrolled.
 
 `monolith setup-luks-tpm-unlock` lets your computer unlock its encrypted disk with
 the TPM at boot, so you don't type the disk password every time.

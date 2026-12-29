@@ -17,7 +17,16 @@ mkdir -p \
 cd /work || exit 1
 
 # Create the squashfs image of the container image
-mksquashfs /rootfs /work/iso-root/LiveOS/squashfs.img -all-root -noappend -e sysroot -e ostree -comp zstd -Xcompression-level 19
+# MONOLITH: an ISO with `small: true` is packed tighter, and without the initramfs,
+# which is copied next to it below. In upstream's line the options don't count:
+# mksquashfs takes everything after -e for names to leave out, and packs with gzip.
+if [ "$(yq '.small' </rootfs/usr/lib/bootc-image-builder/iso.yaml)" = true ]; then
+    mksquashfs /rootfs /work/iso-root/LiveOS/squashfs.img -all-root -noappend \
+        -comp zstd -Xcompression-level 19 -b 1M -wildcards \
+        -e sysroot ostree 'usr/lib/modules/*/initramfs.img'
+else
+    mksquashfs /rootfs /work/iso-root/LiveOS/squashfs.img -all-root -noappend -e sysroot -e ostree -comp zstd -Xcompression-level 19
+fi
 
 iso_config_file=/rootfs/usr/lib/bootc-image-builder/iso.yaml
 if [[ ! -f $iso_config_file ]]; then

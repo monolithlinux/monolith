@@ -72,26 +72,13 @@ EOF
 
 # Install the source image from the registry; it is not embedded in the ISO.
 : "${INSTALL_IMAGEREF:=ghcr.io/monolithlinux/kde:latest}"
-cat >/usr/share/anaconda/interactive-defaults.ks <<EOF
-ostreecontainer --url=${INSTALL_IMAGEREF} --transport=registry --no-signature-verification
-
-# Use the signed origin after installation.
-%post --erroronfail --log=/tmp/monolith-origin.log
-sed -i 's|^container-image-reference=.*|container-image-reference=ostree-image-signed:docker://${INSTALL_IMAGEREF}|' \
-    /ostree/deploy/*/deploy/*.origin || true
-%end
-
-# Best-effort copy of pre-staged Flatpaks; first boot remains the fallback.
-%post --nochroot --log=/tmp/monolith-flatpak-copy.log
-set -x
-for base in /mnt/sysroot /mnt/sysimage; do
-    [ -d "\$base/ostree/deploy" ] || continue
-    tgt=\$(ls -d "\$base"/ostree/deploy/*/deploy/*.0/var/lib 2>/dev/null | head -1)
-    [ -n "\$tgt" ] || continue
-    rsync -aAXUH --filter='-x security.selinux' /var/lib/flatpak "\$tgt/" && break
-done
-%end
-EOF
+kickstart=/usr/share/anaconda/interactive-defaults.ks
+sed "s|@IMAGE@|${INSTALL_IMAGEREF}|g" "$SCRIPT_DIR/install.ks" >"$kickstart"
+# The installer ISO carries no Flatpaks.
+: "${FLATPAKS:=yes}"
+if [ "$FLATPAKS" = yes ]; then
+    cat "$SCRIPT_DIR/flatpaks.ks" >>"$kickstart"
+fi
 
 # Anaconda runs systemd-tmpfiles with --root=/mnt/sysroot. Since systemd 262
 # that fails when /mnt is a symlink, as it is in the image, and the install
@@ -110,7 +97,9 @@ if [ -d /usr/lib/opt ]; then
 fi
 
 # Pre-stage the image's configured system Flatpaks.
-/usr/libexec/bluebuild/default-flatpaks/system-flatpak-setup
+if [ "$FLATPAKS" = yes ]; then
+    /usr/libexec/bluebuild/default-flatpaks/system-flatpak-setup
+fi
 
 # Stage Fedora's bootupd EFI payload where titanoboa expects them.
 mkdir -p /boot/efi

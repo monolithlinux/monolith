@@ -8,5 +8,5 @@ FROM ${BASE_IMAGE}
 
 # Re-declare after FROM for the Anaconda kickstart.
 ARG BASE_IMAGE
-COPY iso.yaml build.sh /src/
+COPY iso.yaml build.sh install.ks flatpaks.ks /src/
 RUN INSTALL_IMAGEREF="${BASE_IMAGE}" /src/build.sh && rm -rf /src

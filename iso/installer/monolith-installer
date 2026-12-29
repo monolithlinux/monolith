@@ -1,0 +1,650 @@
+#!/usr/bin/python3 -sP
+"""Ask which Monolith edition to install, then open Fedora's installer for it.
+
+Runs in the live system of the installer ISO (iso/installer/). Fedora's installer
+reads what to install from a kickstart file every time it starts, so this window
+only has to write that file first:
+
+    monolith-installer                the window
+    monolith-installer --use kde      write the kickstart for one edition (root)
+
+The ISO holds none of the editions; the installer downloads the one that was
+picked, and only after it has erased the disk. So the window finds out first
+whether the download works and whether Monolith can start on this computer.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.request
+
+REGISTRY = "ghcr.io"
+OWNER = "monolithlinux"
+TAG = "latest"
+# What each edition calls itself, by the name of its image. The part before
+# "-nvidia" is the desktop.
+EDITIONS = {
+    "kde": "Monolith KDE",
+    "kde-nvidia": "Monolith KDE (NVIDIA)",
+    "cosmic": "Monolith COSMIC",
+    "cosmic-nvidia": "Monolith COSMIC (NVIDIA)",
+}
+DESKTOPS = (
+    ("kde", "KDE Plasma", "A classic desktop with lots of settings."),
+    ("cosmic", "COSMIC", "A newer desktop with a dock and tiling."),
+)
+
+ROOT = Path(os.environ.get("MONOLITH_INSTALLER_ROOT", "/"))
+TEMPLATE = ROOT / "usr/share/monolith-installer/install.ks"
+KICKSTART = ROOT / "usr/share/anaconda/interactive-defaults.ks"
+OS_RELEASE = ROOT / "usr/lib/os-release"
+SECURE_BOOT_KEY = ROOT / "usr/share/monolith-installer/akmods-monolith.der"
+PROCESSORS = ROOT / "proc/cpuinfo"
+PCI_DEVICES = ROOT / "sys/bus/pci/devices"
+PCI_NAMES = ROOT / "usr/share/hwdata/pci.ids"
+# The installer makes this file once it is ready to be used.
+INSTALLER_READY = ROOT / "run/anaconda/backend_ready"
+
+# Monolith's kernel is built for processors that can do all of this, a level called
+# x86-64-v3. This ISO has Fedora's kernel, which starts on every 64-bit PC.
+PROCESSOR_NEEDS = {"abm", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe"}
+
+NVIDIA = "0x10de"
+# The NVIDIA editions have NVIDIA's open driver, which needs a GTX 16, an RTX 20
+# or something newer. The PCI numbers of those cards start here.
+FIRST_SUPPORTED_CARD = 0x1E00
+
+FETCH_TIMEOUT_SECONDS = 10
+RETRY_SECONDS = 4
+CHECK_TIMEOUT_SECONDS = 60
+MANIFESTS = ", ".join((
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+))
+
+
+TOO_OLD = "This computer's processor is too old for Monolith. It needs one with AVX2."
+OFFLINE = "Can't reach the download. Connect to the internet with the network icon in the panel."
+UNREACHABLE = "Can't reach the download. Check the internet connection and try again."
+NOT_OURS = "The download isn't signed with Monolith's key, so it can't be used. Get the newest ISO and try again."
+
+
+def address(edition):
+    return f"{REGISTRY}/{OWNER}/{edition}:{TAG}"
+
+
+def replace(path, text):
+    """Write TEXT to PATH in one step, so the installer never reads half a file."""
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as new:
+            new.write(text)
+        os.chmod(name, 0o644)
+        os.replace(name, path)
+    except BaseException:
+        os.unlink(name)
+        raise
+
+
+def use(edition):
+    """Have the installer install EDITION, and say its name on every page."""
+    template = TEMPLATE.read_text(encoding="utf-8")
+    release = OS_RELEASE.read_text(encoding="utf-8")
+    replace(KICKSTART, template.replace("@IMAGE@", address(edition)))
+    replace(OS_RELEASE, re.sub(r"(?m)^PRETTY_NAME=.*$", f'PRETTY_NAME="{EDITIONS[edition]}"', release))
+
+
+def processor_too_old():
+    """Would Monolith's kernel stop on this processor, before it can say why?"""
+    try:
+        known = re.search(r"(?m)^flags\s*:(.*)$", PROCESSORS.read_text(encoding="utf-8"))
+    except OSError:
+        known = None
+    return known is not None and not PROCESSOR_NEEDS <= set(known[1].split())
+
+
+def nvidia_cards():
+    """The PCI numbers of this computer's NVIDIA graphics cards."""
+    cards = []
+    for device in sorted(PCI_DEVICES.glob("*")):
+        try:
+            vendor, kind, number = ((device / name).read_text().strip() for name in ("vendor", "class", "device"))
+        except OSError:
+            continue
+        if vendor == NVIDIA and kind.startswith("0x03"):
+            cards.append(int(number, 16))
+    return cards
+
+
+def card_name(number):
+    """What a shop calls an NVIDIA card, such as GeForce RTX 3070."""
+    try:
+        lines = PCI_NAMES.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    inside = False
+    for line in lines:
+        if line[:1] not in ("", "\t", "#"):
+            inside = line.startswith(NVIDIA[2:])
+        elif inside and line.startswith(f"\t{number:04x}  "):
+            name = re.search(r"\[([^]/]+)", line)
+            return name.group(1).strip() if name else line[7:].strip()
+    return "NVIDIA card"
+
+
+def best_card(cards):
+    """The card that decides, and whether NVIDIA's open driver runs it."""
+    if not cards:
+        return None, False
+    newest = max(cards)
+    return card_name(newest), newest >= FIRST_SUPPORTED_CARD
+
+
+def mokutil(*arguments):
+    try:
+        return subprocess.run(["mokutil", *arguments], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def key_needed():
+    """Does this computer only start what it trusts, and not know Monolith's key yet?"""
+    return ("SecureBoot enabled" in mokutil("--sb-state")
+            and "is already enrolled" not in mokutil("--test-key", str(SECURE_BOOT_KEY)))
+
+
+def fetch(url, headers=()):
+    request = urllib.request.Request(url, headers=dict(headers))
+    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as answer:
+        return json.load(answer)
+
+
+def download_size(edition):
+    """How many bytes the installer downloads for EDITION, asked of the registry."""
+    image = f"{OWNER}/{edition}"
+    token = fetch(f"https://{REGISTRY}/token?scope=repository:{image}:pull")["token"]
+    headers = {"Authorization": f"Bearer {token}", "Accept": MANIFESTS}
+    manifest = fetch(f"https://{REGISTRY}/v2/{image}/manifests/{TAG}", headers)
+    if "manifests" in manifest:
+        digest = next(entry["digest"] for entry in manifest["manifests"]
+                      if entry["platform"]["architecture"] == "amd64")
+        manifest = fetch(f"https://{REGISTRY}/v2/{image}/manifests/{digest}", headers)
+    return sum(layer["size"] for layer in manifest["layers"])
+
+
+def download_problem(edition):
+    """What would keep the installer from downloading EDITION, or None.
+
+    Asks the program that downloads it to compare the image with itself. For that it
+    looks at the signature and fetches from both of the registry's hosts, like the
+    real thing. "Unverified" is how the installer calls it as well: the signature is
+    up to /etc/containers/policy.json.
+    """
+    image = f"ostree-unverified-registry:{address(edition)}"
+    try:
+        result = subprocess.run(["ostree", "container", "compare", image, image], capture_output=True, text=True,
+                                timeout=CHECK_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as problem:
+        print(f"monolith-installer: {problem}", file=sys.stderr)
+        return UNREACHABLE
+    if result.returncode == 0:
+        return None
+    print(f"monolith-installer: {result.stderr.strip()}", file=sys.stderr)
+    return NOT_OURS if re.search("signature (was required|verification failed)", result.stderr) else UNREACHABLE
+
+
+class Color:
+    """The colors of Monolith News, so the two look like one project."""
+
+    WINDOW = "#1b1e22"
+    CARD = "#15171a"
+    HOVER = "#1f2226"
+    SELECTED = "#24282d"
+    BORDER = "#33373e"
+    TEXT = "#e6e4df"
+    SECONDARY = "#b9bcc2"
+    MUTED = "#8b9099"
+    ACCENT = "#e8a33d"
+    ACCENT_LIGHT = "#f0b65c"
+    ON_ACCENT = "#1a1408"
+    OFF = "#3a3f46"
+
+
+STYLESHEET = f"""
+QWidget#window {{ background: {Color.WINDOW}; }}
+QLabel {{ background: transparent; color: {Color.SECONDARY}; }}
+QLabel#title, QLabel#heading, QLabel#name {{ color: {Color.TEXT}; }}
+QLabel#quiet {{ color: {Color.MUTED}; }}
+QLabel#problem {{ color: {Color.ACCENT_LIGHT}; }}
+QFrame#note {{ background: {Color.HOVER}; border: 1px solid {Color.BORDER}; border-radius: 8px; }}
+QPushButton {{ background: {Color.ACCENT}; color: {Color.ON_ACCENT}; border: 2px solid {Color.ACCENT};
+               border-radius: 6px; padding: 8px 20px; font-weight: 600; }}
+QPushButton:hover {{ background: {Color.ACCENT_LIGHT}; border-color: {Color.ACCENT_LIGHT}; }}
+QPushButton:focus {{ border-color: {Color.TEXT}; }}
+QPushButton:disabled {{ background: {Color.OFF}; border-color: {Color.OFF}; color: {Color.MUTED}; }}
+"""
+# The window's width, the room around its content and between two choices.
+WIDTH, MARGIN, GAP = 720, 26, 14
+
+
+def run_window():
+    from PyQt6 import QtCore, QtGui, QtWidgets
+
+    Qt = QtCore.Qt
+
+    class Preview(QtWidgets.QWidget):
+        """A small drawing of a desktop: where its panel, dock and windows are."""
+
+        def __init__(self, desktop):
+            super().__init__()
+            self.desktop = desktop
+            self.setFixedHeight(124)
+
+        def paintEvent(self, _event):
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            screen = QtCore.QRectF(self.rect())
+
+            def box(x, y, width, height, color, radius=3.0):
+                painter.setBrush(QtGui.QColor(color))
+                painter.drawRoundedRect(QtCore.QRectF(x, y, width, height), radius, radius)
+
+            def window(x, y, width, height):
+                box(x, y, width, height, "#2f343b")
+                box(x + 1, y + 11, width - 2, height - 12, "#1d2126", 2)
+                box(x + width - 10, y + 3.5, 5, 5, "#6d747e", 2.5)
+                for row, length in enumerate((0.62, 0.78, 0.45)):
+                    if 20 + row * 9 < height - 8:
+                        box(x + 8, y + 20 + row * 9, (width - 16) * length, 3.5, "#3b4149", 1.7)
+
+            back = QtGui.QLinearGradient(screen.topLeft(), screen.bottomRight())
+            top, bottom = (("#3a4a78", "#5b3f63") if self.desktop == "kde" else ("#20434a", "#2b2d52"))
+            back.setColorAt(0, QtGui.QColor(top))
+            back.setColorAt(1, QtGui.QColor(bottom))
+            painter.setBrush(back)
+            painter.drawRoundedRect(screen, 6, 6)
+
+            wide, high = screen.width(), screen.height()
+            icons = ("#e8a33d", "#6fa8dc", "#93c47d", "#c27ba0")
+            if self.desktop == "kde":
+                window(wide * 0.24, high * 0.13, wide * 0.52, high * 0.56)
+                box(5, high - 21, wide - 10, 16, "#15171a", 4)
+                box(11, high - 17, 8, 8, "#e6e4df", 2)
+                for place, color in enumerate(icons):
+                    box(28 + place * 14, high - 17, 8, 8, color, 2)
+                for place in range(3):
+                    box(wide - 66 + place * 11, high - 16, 6, 6, "#8b9099", 3)
+                box(wide - 31, high - 15, 20, 4, "#e6e4df", 2)
+            else:
+                box(0, 0, wide, 13, "#15171a", 5)
+                box(8, 4.5, 22, 4, "#b9bcc2", 2)
+                box(wide / 2 - 14, 4.5, 28, 4, "#e6e4df", 2)
+                for place in range(3):
+                    box(wide - 38 + place * 11, 3.5, 6, 6, "#8b9099", 3)
+                window(9, 21, wide / 2 - 13, high - 53)
+                window(wide / 2 + 4, 21, wide / 2 - 13, high - 53)
+                box(wide / 2 - 38, high - 25, 76, 19, "#15171a", 7)
+                for place, color in enumerate(icons):
+                    box(wide / 2 - 28 + place * 15.5, high - 20, 9, 9, color, 2.5)
+            painter.end()
+
+    class Choice(QtWidgets.QAbstractButton):
+        """One of two things to pick. The picked one has the amber border."""
+
+        def __init__(self, text, radius=6):
+            super().__init__()
+            self.radius = radius
+            self.by_keyboard = False
+            self.setText(text)
+            self.setCheckable(True)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+            self.setFixedWidth((WIDTH - 2 * MARGIN - GAP) // 2)
+
+        def sizeHint(self):
+            return QtCore.QSize(self.width(), self.fontMetrics().height() + 20)
+
+        def focusInEvent(self, event):
+            reasons = Qt.FocusReason
+            self.by_keyboard = event.reason() in (reasons.TabFocusReason, reasons.BacktabFocusReason)
+            super().focusInEvent(event)
+
+        def paintEvent(self, _event):
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+
+            def frame(inset, width, color, back=None):
+                painter.setBrush(QtGui.QColor(back) if back else Qt.BrushStyle.NoBrush)
+                painter.setPen(QtGui.QPen(QtGui.QColor(color), width))
+                inset += width / 2
+                area = QtCore.QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+                painter.drawRoundedRect(area, self.radius - inset / 2, self.radius - inset / 2)
+
+            if self.isChecked():
+                frame(0, 2, Color.ACCENT, Color.SELECTED)
+            else:
+                frame(0, 1, Color.BORDER, Color.HOVER if self.underMouse() else Color.CARD)
+            if self.hasFocus() and self.by_keyboard:
+                frame(3, 1.5, Color.TEXT)
+            if not self.layout():
+                painter.setPen(QtGui.QColor(Color.TEXT if self.isChecked() else Color.SECONDARY))
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
+            painter.end()
+
+    class Card(Choice):
+        """A desktop to pick, with a drawing of it."""
+
+        def __init__(self, desktop, name, blurb):
+            super().__init__(name, radius=10)
+            self.desktop = desktop
+            self.setAccessibleDescription(blurb)
+            title = QtWidgets.QLabel(name, objectName="name")
+            title.setFont(sized(title.font(), 1.25, bold=True))
+            self.size = QtWidgets.QLabel(" ", objectName="quiet")
+            inside = QtWidgets.QVBoxLayout(self)
+            inside.setContentsMargins(14, 14, 14, 13)
+            inside.setSpacing(4)
+            inside.addWidget(Preview(desktop))
+            inside.addSpacing(8)
+            for label in (title, QtWidgets.QLabel(blurb), self.size):
+                inside.addWidget(label)
+            for child in self.findChildren(QtWidgets.QWidget):
+                child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        def sizeHint(self):
+            return self.layout().sizeHint()
+
+    def sized(font, factor, bold=False):
+        font = QtGui.QFont(font)
+        font.setPointSizeF(font.pointSizeF() * factor)
+        if bold:
+            font.setWeight(QtGui.QFont.Weight.DemiBold)
+        return font
+
+    class Window(QtWidgets.QWidget):
+        size_answered = QtCore.pyqtSignal(str, object)
+        download_checked = QtCore.pyqtSignal(str, object)
+
+        def __init__(self):
+            super().__init__(objectName="window")
+            self.setWindowTitle("Install Monolith")
+            self.setStyleSheet(STYLESHEET)
+            self.setFixedWidth(WIDTH)
+            self.too_old = processor_too_old()
+            self.sizes = {}
+            self.unanswered = 0
+            self.lost_rounds = 0
+            self.doing = None
+            self.problem = None
+            self.installer = None
+
+            icon = QtGui.QIcon.fromTheme("monolith-logo")
+            self.setWindowIcon(icon)
+            logo = QtWidgets.QLabel()
+            logo.setPixmap(icon.pixmap(44, 44))
+            title = QtWidgets.QLabel("Install Monolith", objectName="title")
+            title.setFont(sized(title.font(), 1.7, bold=True))
+            words = QtWidgets.QLabel("Pick a desktop and the installer downloads it. "
+                                     "To look around first, close this window. "
+                                     "Its icon on the desktop opens it again.")
+            words.setWordWrap(True)
+            head_text = QtWidgets.QVBoxLayout()
+            head_text.setSpacing(3)
+            head_text.addWidget(title)
+            head_text.addWidget(words)
+            head = QtWidgets.QHBoxLayout()
+            head.setSpacing(16)
+            head.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
+            head.addLayout(head_text, 1)
+
+            self.cards = [Card(*desktop) for desktop in DESKTOPS]
+            self.desktops = QtWidgets.QButtonGroup(self)
+            desktops = QtWidgets.QHBoxLayout()
+            desktops.setSpacing(GAP)
+            for card in self.cards:
+                self.desktops.addButton(card)
+                desktops.addWidget(card)
+            self.cards[0].setChecked(True)
+
+            found, supported = best_card(nvidia_cards())
+            heading = QtWidgets.QLabel("Graphics card", objectName="heading")
+            heading.setFont(sized(heading.font(), 1.05, bold=True))
+            if supported:
+                hint = f"Found: {found}"
+            elif found:
+                hint = f"Found: {found}, too old for NVIDIA's current driver"
+            else:
+                hint = "No NVIDIA card found"
+            graphics_head = QtWidgets.QHBoxLayout()
+            graphics_head.addWidget(heading)
+            graphics_head.addStretch(1)
+            graphics_head.addWidget(QtWidgets.QLabel(hint, objectName="quiet"))
+            self.plain = Choice("AMD, Intel or older NVIDIA")
+            self.nvidia = Choice("NVIDIA GTX 16, RTX 20 or newer")
+            self.graphics = QtWidgets.QButtonGroup(self)
+            graphics = QtWidgets.QHBoxLayout()
+            graphics.setSpacing(GAP)
+            for button in (self.plain, self.nvidia):
+                self.graphics.addButton(button)
+                graphics.addWidget(button)
+            (self.nvidia if supported else self.plain).setChecked(True)
+
+            self.status = QtWidgets.QLabel()
+            self.status.setWordWrap(True)
+            self.go = QtWidgets.QPushButton("Continue")
+            self.go.setDefault(True)
+            self.go.setCursor(Qt.CursorShape.PointingHandCursor)
+            foot = QtWidgets.QHBoxLayout()
+            foot.setSpacing(16)
+            foot.addWidget(self.status, 1)
+            foot.addWidget(self.go)
+
+            page = QtWidgets.QVBoxLayout(self)
+            page.setContentsMargins(MARGIN, 24, MARGIN, 22)
+            page.setSpacing(12)
+            page.addLayout(head)
+            page.addSpacing(6)
+            page.addLayout(desktops)
+            page.addSpacing(6)
+            page.addLayout(graphics_head)
+            page.addLayout(graphics)
+            if key_needed() and not self.too_old:
+                words = QtWidgets.QLabel(
+                    "<b>Secure Boot is on.</b> When the computer restarts after the installation, take the USB "
+                    "stick out. A blue screen asks about a key: choose <b>Enroll MOK</b>, <b>Continue</b>, "
+                    "<b>Yes</b>, and type <b>monolith</b> as the password, as on a US keyboard. Monolith can't "
+                    "start without it. If the blue screen doesn't come or you miss it, turn Secure Boot off, "
+                    "start Monolith and run <b>monolith enroll-secure-boot-key</b>.")
+                words.setWordWrap(True)
+                note = QtWidgets.QFrame(objectName="note")
+                QtWidgets.QVBoxLayout(note).addWidget(words)
+                note.layout().setContentsMargins(14, 11, 14, 12)
+                page.addWidget(note)
+            page.addSpacing(6)
+            page.addLayout(foot)
+
+            self.desktops.buttonToggled.connect(self.picked)
+            self.graphics.buttonToggled.connect(self.picked)
+            self.go.clicked.connect(self.open_installer)
+            self.size_answered.connect(self.take_size)
+            self.download_checked.connect(self.write_kickstart)
+            self.again = QtCore.QTimer(self, singleShot=True, interval=RETRY_SECONDS * 1000)
+            self.again.timeout.connect(self.ask_sizes)
+            self.refresh()
+            self.ask_sizes()
+
+        def showEvent(self, event):
+            # Text that wraps makes the window taller than Qt works out by itself.
+            self.setFixedHeight(self.layout().totalHeightForWidth(WIDTH))
+            super().showEvent(event)
+
+        def edition(self, desktop=None):
+            desktop = desktop or self.desktops.checkedButton().desktop
+            return desktop + ("-nvidia" if self.nvidia.isChecked() else "")
+
+        def ask_sizes(self):
+            """Ask about all editions at once. An answer that gets lost is asked for again."""
+            def ask(edition):
+                try:
+                    size = download_size(edition)
+                except Exception as problem:  # offline, or an answer that isn't the registry's
+                    print(f"monolith-installer: {edition}: {problem}", file=sys.stderr)
+                    size = None
+                self.size_answered.emit(edition, size)
+
+            missing = [edition for edition in EDITIONS if edition not in self.sizes]
+            self.unanswered = len(missing)
+            for edition in missing:
+                threading.Thread(target=ask, args=(edition,), daemon=True).start()
+
+        def take_size(self, edition, size):
+            self.unanswered -= 1
+            if size is not None:
+                self.sizes[edition] = size
+            if not self.unanswered and len(self.sizes) < len(EDITIONS):
+                self.lost_rounds += 1
+                self.again.start()
+            self.refresh()
+
+        def picked(self, *_):
+            self.problem = None
+            self.refresh()
+
+        def say(self, text, kind="quiet"):
+            if self.status.objectName() != kind:
+                self.status.setObjectName(kind)
+                self.status.style().unpolish(self.status)
+                self.status.style().polish(self.status)
+            self.status.setText(text)
+
+        def refresh(self):
+            for card in self.cards:
+                size = self.sizes.get(self.edition(card.desktop))
+                card.size.setText(f"{size / 1e9:.1f} GB download" if size else " ")
+            for button in (*self.cards, self.plain, self.nvidia):
+                button.setEnabled(not self.doing)
+            answered = self.edition() in self.sizes
+            self.go.setEnabled(answered and not self.doing and not self.too_old)
+            if self.doing:
+                self.say(self.doing)
+            elif self.too_old:
+                self.say(TOO_OLD, "problem")
+            elif self.problem:
+                self.say(self.problem, "problem")
+            elif answered:
+                self.say("Nothing on your disk changes yet.")
+            elif self.lost_rounds > 1:  # one lost answer doesn't mean offline
+                self.say(OFFLINE, "problem")
+            else:
+                self.say("Checking the internet connection.")
+
+        def open_installer(self):
+            """Look at the download once more, then write the kickstart, then open the installer."""
+            edition = self.edition()
+            self.problem = None
+            self.doing = "Checking the download."
+            self.refresh()
+            threading.Thread(target=lambda: self.download_checked.emit(edition, download_problem(edition)),
+                             daemon=True).start()
+
+        def write_kickstart(self, edition, problem):
+            if problem:
+                self.failed(problem)
+                return
+            self.doing = "Opening the installer. This can take a minute."
+            self.refresh()
+            self.start("pkexec", [os.path.realpath(__file__), "--use", edition], self.kickstart_written)
+
+        def start(self, program, arguments, done):
+            process = QtCore.QProcess(self)
+            process.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.ForwardedChannels)
+            process.finished.connect(done)
+            missing = QtCore.QProcess.ProcessError.FailedToStart
+            process.errorOccurred.connect(lambda error: done(127) if error == missing else None)
+            process.start(program, arguments)
+            return process
+
+        def kickstart_written(self, status, *_):
+            if status:
+                self.failed()
+                return
+            self.watch = QtCore.QTimer(self, interval=1000)
+            self.watch.timeout.connect(self.hide_when_ready)
+            self.watch.start()
+            self.installer = self.start("liveinst", [], self.installer_ended)
+
+        def hide_when_ready(self):
+            if INSTALLER_READY.exists():
+                self.watch.stop()
+                self.hide()
+
+        def installer_ended(self, *_):
+            """Done, or closed by the user: this window's icon opens it again."""
+            self.watch.stop()
+            if self.isVisible():
+                self.failed()
+            else:
+                QtWidgets.QApplication.quit()
+
+        def failed(self, problem="The installer didn't open. Try once more, or restart the computer."):
+            self.doing = None
+            self.problem = problem
+            self.installer = None
+            self.refresh()
+
+    app = QtWidgets.QApplication(sys.argv[:1])
+    app.setApplicationName("monolith-installer")
+    # The launcher that opens this window, so that the panel shows them as one.
+    app.setDesktopFileName("liveinst")
+    app.setQuitOnLastWindowClosed(False)
+    window = Window()
+
+    def closed_by_user():
+        # Hidden while the installer runs, and gone once it is closed by hand.
+        if window.installer is None:
+            app.quit()
+
+    app.lastWindowClosed.connect(closed_by_user)
+    window.show()
+    return app.exec()
+
+
+def only_one():
+    """Hold a lock while the window is there. None when another one has it."""
+    folder = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    lock = open(Path(folder, "monolith-installer.lock"), "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return None
+    return lock
+
+
+def main(arguments):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--use", metavar="EDITION", choices=EDITIONS, help="write the installer's settings for EDITION")
+    options = parser.parse_args(arguments)
+    if options.use:
+        use(options.use)
+        return 0
+    lock = only_one()
+    if lock is None:
+        return 0
+    with lock:
+        return run_window()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

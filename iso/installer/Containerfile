@@ -1,0 +1,15 @@
+# The live system of the installer ISO: a plain Fedora Kinoite with a window that
+# asks which Monolith edition to install. The editions aren't on the ISO, the
+# installer downloads the one that was picked.
+#
+# Built from the top of the repository with `just generate-installer-iso`. The
+# base is the one Monolith KDE is built on (recipes/recipe-kde.yml).
+FROM quay.io/fedora-ostree-desktops/kinoite:45
+
+COPY cosign.pub /src/
+COPY files/ /src/files/
+COPY iso/ /src/iso/
+RUN /src/iso/installer/prepare.sh \
+    && FLATPAKS=no /src/iso/build.sh \
+    && /src/iso/installer/finish.sh \
+    && rm -rf /src

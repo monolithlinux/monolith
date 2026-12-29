@@ -3,6 +3,9 @@ name: Generate ISO
 # Build monthly or manually requested live ISOs from published images.
 # iso/build.sh prepares the live root; the patched titanoboa script creates a
 # hybrid BIOS+UEFI ISO. Boot media with Secure Boot disabled, then enroll the MOK.
+# "installer" is the small ISO that asks which edition to install and downloads
+# it. Its live root is made from Fedora's Kinoite (iso/installer/), so it starts
+# with Secure Boot on.
 on:
   schedule:
     # Monthly, after the daily image build.
@@ -10,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: Edition to build an ISO for
+        description: Edition to build an ISO for, or the installer that asks for one
         type: choice
         default: kde
         options:
@@ -18,9 +21,10 @@ on:
           - kde-nvidia
           - cosmic
           - cosmic-nvidia
+          - installer
           - all
       tag:
-        description: Published image tag to base the ISO on
+        description: Published image tag to base the ISO on (the installer always takes latest)
         type: string
         default: latest
 
@@ -42,7 +46,7 @@ jobs:
           set -euo pipefail
           # Keep this list in sync with workflow_dispatch choices.
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.image }}" = "all" ]; then
-            echo 'images=["kde","kde-nvidia","cosmic","cosmic-nvidia"]' >> "${GITHUB_OUTPUT}"
+            echo 'images=["kde","kde-nvidia","cosmic","cosmic-nvidia","installer"]' >> "${GITHUB_OUTPUT}"
           else
             echo 'images=["${{ inputs.image }}"]' >> "${GITHUB_OUTPUT}"
           fi
@@ -80,12 +84,17 @@ jobs:
 
       # Build into root's storage for the following container mount.
       - name: Build live image
+        env:
+          IMAGE: ${{ matrix.image }}
         run: |
+          if [ "$IMAGE" = installer ]; then
+            live=(-f iso/installer/Containerfile .)
+          else
+            live=(--build-arg "BASE_IMAGE=ghcr.io/monolithlinux/${IMAGE}:${TAG}" -f iso/Containerfile iso/)
+          fi
           sudo podman build \
             --cap-add sys_admin --security-opt label=disable --squash \
-            --build-arg BASE_IMAGE=ghcr.io/monolithlinux/${{ matrix.image }}:${TAG} \
-            -t localhost/monolith-live:latest \
-            -f iso/Containerfile iso/
+            -t localhost/monolith-live:latest "${live[@]}"
 
       # Run the hybrid-patched titanoboa script against the live root.
       - name: Build ISO (hybrid BIOS+UEFI)
@@ -135,3 +144,8 @@ jobs:
             echo "- Retention: 7 days"
             echo "- SHA-256: \`$(cut -d' ' -f1 "output/$ISO_NAME.sha256")\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # A GitHub release takes files under 2 GiB, and the installer is meant for one.
+      - name: Check the installer's size
+        if: matrix.image == 'installer'
+        run: test "$(stat -c %s "output/$ISO_NAME")" -lt 2147483648
