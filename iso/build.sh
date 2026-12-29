@@ -52,6 +52,19 @@ dnf install -qy anaconda-live anaconda-webui firefox rsync \
     libblockdev-btrfs libblockdev-lvm libblockdev-dm
 mkdir -p /var/lib/rpm-state   # anaconda-webui expects this to exist
 
+# Anaconda counts 500 MB for an image it downloads, so it would erase a disk that is
+# far too small. An edition takes 14 GB and its Flatpaks up to 9, and an update can
+# need as much as the edition again. Anaconda adds a quarter for the file system,
+# which makes it ask for 40 GB.
+payload=$(python3 -c 'import pyanaconda; print(pyanaconda.__path__[0])')/modules/payloads/source/rpm_ostree/rpm_ostree.py
+grep -F 'Size("500 MB")' "$payload"
+sed -i 's/Size("500 MB")/Size("32 GB")/' "$payload"
+
+# Anaconda gives up when the download stops, with the disk erased. Try it again.
+rm /usr/libexec/libostree/ext/ostree-container
+install -m0755 "$SCRIPT_DIR/ostree-container" /usr/libexec/libostree/ext/ostree-container
+ostree container image --help
+
 # Anaconda profile keyed to our os-release ID (recipe sets ID=monolith).
 mkdir -p /etc/anaconda/profile.d
 cat >/etc/anaconda/profile.d/monolith.conf <<'EOF'
@@ -105,6 +118,9 @@ fi
 mkdir -p /boot/efi
 cp -av /usr/lib/efi/*/*/EFI /boot/efi/
 cp -v /boot/efi/EFI/fedora/grubx64.efi /boot/efi/EFI/BOOT/fbx64.efi
+# While a Secure Boot key waits to be confirmed, a computer starts this program first,
+# from the ISO as well. Without it there, the ISO wouldn't start.
+cp -v /boot/efi/EFI/fedora/mm*.efi /boot/efi/EFI/BOOT/
 
 # Give bootc install enough temporary space in the live environment.
 cat >/etc/systemd/system/var-tmp.mount <<'EOF'

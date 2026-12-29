@@ -2,7 +2,8 @@
 """monolith-installer, which asks what to install on the installer ISO.
 
 Everything but its window, which needs PyQt6. Each test makes up a computer: a
-folder with the files the program reads and writes.
+folder with the files the program reads and writes. And iso/ostree-container, which
+starts an interrupted download again on every ISO.
 
     python3 tests/monolith-installer.py
 """
@@ -12,9 +13,12 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -23,6 +27,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "iso/installer/monolith-installer"
 SECURE_BOOT = ROOT / "iso/installer/secure-boot.ks"
+DOWNLOAD = ROOT / "iso/ostree-container"
 
 OS_RELEASE = """NAME="Monolith"
 VERSION_ID=45
@@ -236,6 +241,97 @@ class InstallerTests(unittest.TestCase):
             again = self.installer.only_one()
             self.assertIsNotNone(again)
             again.close()
+
+
+class DownloadTests(unittest.TestCase):
+    """iso/ostree-container, with stand-ins for everything it starts."""
+
+    DEPLOY = ("container", "image", "deploy", "--sysroot=/mnt/sysimage", "--image=ghcr.io/monolithlinux/kde:latest")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="monolith-download-test.")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "bin").mkdir()
+        (self.folder / "bin/tail").symlink_to(shutil.which("tail"))
+        script = read(DOWNLOAD)
+        # bootc is only `ostree container` under this name.
+        self.assertEqual(script.count("/usr/bin/bootc"), script.count("exec -a ostree-container /usr/bin/bootc"))
+        self.script = self.program("ostree-container", script.replace("/usr/bin/bootc", f"{self.folder}/bin/bootc"))
+        self.program("sleep", f'#!/bin/bash\necho "sleep $*" >>{self.folder}/log\n')
+        self.program("df", f'#!/bin/bash\necho "$*" >>{self.folder}/df\necho Used\nread -r used <{self.folder}/used\necho "$used"\n')
+        (self.folder / "used").write_text("5000\n")
+
+    def program(self, name, text):
+        target = self.folder / "bin" / name
+        target.write_text(text, encoding="utf-8")
+        target.chmod(0o755)
+        return target
+
+    def bootc(self, *lines):
+        """A stand-in that knows how often it was started: $try."""
+        self.program("bootc", "\n".join((
+            "#!/bin/bash", f"cd {self.folder}", 'echo "$*" >>calls', "mapfile -t calls <calls", "try=${#calls[@]}", *lines)))
+
+    def run_it(self, *arguments):
+        return subprocess.run([self.script, *arguments], timeout=60, capture_output=True, text=True,
+                              env={"PATH": f"{self.folder}/bin"})
+
+    def lines(self, name):
+        path = self.folder / name
+        return read(path).splitlines() if path.exists() else []
+
+    def test_every_iso_gets_the_files_its_build_reads(self):
+        needed = set(re.findall(r'"\$SCRIPT_DIR/([^"$]+)"', read(ROOT / "iso/build.sh")))
+        copied = re.search(r"(?m)^COPY (.*) /src/$", read(ROOT / "iso/Containerfile"))[1].split()
+        self.assertIn("ostree-container", needed)
+        self.assertEqual(needed - set(copied), set())
+
+    def test_a_download_that_works_is_left_alone(self):
+        self.bootc("echo fetched")
+        result = self.run_it(*self.DEPLOY)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "fetched\n", ""))
+        self.assertEqual(self.lines("calls"), [" ".join(self.DEPLOY)])
+        self.assertEqual(self.lines("log"), [])
+
+    def test_an_interrupted_download_is_started_again(self):
+        self.bootc("[ $try = 3 ] || { echo 'connection reset' >&2; exit 1; }")
+        result = self.run_it(*self.DEPLOY)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.lines("calls"), [" ".join(self.DEPLOY)] * 3)
+        self.assertEqual(self.lines("log"), ["sleep 15"] * 2)
+        self.assertEqual(set(self.lines("df")), {"--output=used /mnt/sysimage"})
+
+    def test_it_gives_up_when_nothing_arrives_any_more(self):
+        self.bootc("exit 7")
+        self.assertEqual(self.run_it(*self.DEPLOY).returncode, 7)
+        self.assertEqual((len(self.lines("calls")), len(self.lines("log"))), (40, 39))
+
+    def test_a_try_that_brought_something_buys_more_time(self):
+        # A few KiB aren't progress. 200 MB are.
+        self.bootc("[ $try = 10 ] && echo 5400 >used", "[ $try = 30 ] && echo 205000 >used", "exit 1")
+        self.assertEqual(self.run_it(*self.DEPLOY).returncode, 1)
+        self.assertEqual(len(self.lines("calls")), 30 + 39)
+
+    def test_other_commands_run_once(self):
+        self.bootc("exit 1")
+        self.assertEqual(self.run_it("container", "compare", "a", "b").returncode, 1)
+        self.assertEqual(self.lines("calls"), ["container compare a b"])
+
+    def test_closing_the_installer_ends_the_download(self):
+        self.bootc("echo $$ >pid", f"exec {shutil.which('sleep')} 60")
+        running = subprocess.Popen([self.script, *self.DEPLOY], env={"PATH": f"{self.folder}/bin"})
+        self.addCleanup(running.kill)
+        while not self.lines("pid"):
+            time.sleep(0.02)
+        running.send_signal(signal.SIGTERM)
+        self.assertEqual(running.wait(10), 143)
+        download = Path("/proc", self.lines("pid")[0])
+        for _ in range(500):
+            if not download.exists():
+                break
+            time.sleep(0.02)
+        self.assertFalse(download.exists())
 
 
 if __name__ == "__main__":

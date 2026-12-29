@@ -5,6 +5,10 @@
 
 { export PS4='+( ${BASH_SOURCE}:${LINENO} ): ${FUNCNAME[0]:+${FUNCNAME[0]}(): }'; } 2>/dev/null
 
+# MONOLITH: stop at the first error. The options in the first line don't count when
+# this is started as `bash build_iso.sh`.
+set -exo pipefail
+
 # MONOLITH: tools and modules for the BIOS boot image.
 dnf install -y squashfs-tools xorriso yq mtools dosfstools grub2-tools grub2-pc-modules
 
