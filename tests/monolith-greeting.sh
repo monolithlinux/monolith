@@ -47,6 +47,32 @@ if command -v fastfetch >/dev/null; then
     has "$out" '█'
 fi
 
+# The row under the graphics card names NVIDIA's driver when it's loaded, and
+# Mesa otherwise. fastfetch hands the text to sh. rpm prints a line for each of
+# Mesa's two packages, 64-bit and 32-bit.
+driver="$(python3 - "$fastfetch_config" <<'EOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as file:
+    rows = [row for row in json.load(file)["modules"] if isinstance(row, dict)]
+driver, = [row["text"] for row in rows if "mesa-dri-drivers" in row.get("text", "")]
+print(driver)
+EOF
+)" || fail 'fastfetch has no row for the graphics driver'
+has "$driver" ' /sys/module/nvidia/version '
+mkdir "$test_root/driver"
+cat >"$test_root/driver/rpm" <<'EOF'
+#!/bin/sh
+[ "$*" = '-q --qf Mesa %{VERSION}\n mesa-dri-drivers' ] || { echo "unexpected: rpm $*" >&2; exit 1; }
+printf 'Mesa 26.3.3\nMesa 26.3.3\n'
+EOF
+chmod +x "$test_root/driver/rpm"
+driver_row() {
+    PATH="$test_root/driver:$PATH" sh -c "${driver//\/sys\/module\/nvidia\/version/$test_root/driver/version}" 2>&1
+}
+[ "$(driver_row)" = 'Mesa 26.3.3' ] || fail "without NVIDIA's driver: $(driver_row)"
+echo 620.85.02 >"$test_root/driver/version"
+[ "$(driver_row)" = 'NVIDIA 620.85.02' ] || fail "with NVIDIA's driver: $(driver_row)"
+
 # The greeting -----------------------------------------------------------------
 cat >"$test_root/os-release" <<'EOF'
 NAME="Monolith"
