@@ -166,6 +166,9 @@ build is waiting for a restart, Secure Boot, your graphics driver, when you last
 updated everything, and the CPU scheduler. If anything needs your attention, it
 says so and tells you how to fix it.
 
+On the NVIDIA editions, `nvidia-smi` shows the driver's version and the card's
+load, memory and temperature.
+
 `monolith clean-system` frees up space by removing unused container images,
 unused Flatpak runtimes and old builds. It asks before removing anything.
 
