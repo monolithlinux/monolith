@@ -50,9 +50,11 @@ modules:
         fi
 
         # Install the kmod and userspace together to resolve nvidia-kmod-common.
+        # nvidia-driver-cuda has nvidia-smi and registers NVIDIA's OpenCL.
         dnf5 --enable-repo=terra-mesa -y install --nogpgcheck \
           "${ko_rpms[@]}" \
           nvidia-driver \
+          nvidia-driver-cuda \
           nvidia-driver-libs \
           nvidia-driver-libs.i686 \
           nvidia-settings
@@ -60,6 +62,14 @@ modules:
         find "/usr/lib/modules/$KVER" -name 'nvidia*.ko*' | grep -q . \
           || { echo "nvidia kmod not present for $KVER after install" >&2; exit 1; }
         depmod -a "$KVER"
+        test -x /usr/bin/nvidia-smi
+        test -s /etc/OpenCL/vendors/nvidia.icd
+
+        # Nearly every layer of the image has this folder in it, with the date
+        # of one of the packages dnf installed last. When that date moves, all
+        # those layers change and an update downloads about 3 GB more. So it
+        # keeps the date it had before nvidia-smi was added.
+        touch -d 2026-12-02T00:00:00Z /usr/lib/.build-id
 
         # Enable early KMS and VRAM preservation; disable Nouveau.
         install -d /usr/lib/modprobe.d
@@ -85,6 +95,12 @@ modules:
         EOF
           systemctl enable "$unit.service" || echo "warning: could not enable $unit.service"
         done
+
+        # nvidia-driver-cuda brings NVIDIA's persistence daemon along, and a udev
+        # rule starts it for every NVIDIA card, enabled or not. It's meant for
+        # servers without a display, and Bazzite turned it off because it can
+        # conflict with hybrid laptops.
+        systemctl mask nvidia-persistenced.service
 
         # Lock the driver to the kernel build and remove the temporary repo.
         mapfile -t nvpkgs < <(rpm -qa --qf '%{NAME}\n' 'nvidia*' 'akmod-nvidia' 'kmod-nvidia*' | sort -u)

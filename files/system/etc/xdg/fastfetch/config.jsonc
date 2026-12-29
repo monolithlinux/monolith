@@ -65,7 +65,7 @@
         {
             "type": "command",
             "key": " \udb80\udf5b",
-            "text": "rpm -q --qf 'Mesa %{VERSION}\\n' mesa-dri-drivers | head -n1"
+            "text": "sed 's/^/NVIDIA /' /sys/module/nvidia/version 2>/dev/null || rpm -q --qf 'Mesa %{VERSION}\\n' mesa-dri-drivers | head -n1"
         },
         {
             "type": "memory",
