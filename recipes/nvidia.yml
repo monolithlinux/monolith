@@ -65,6 +65,12 @@ modules:
         test -x /usr/bin/nvidia-smi
         test -s /etc/OpenCL/vendors/nvidia.icd
 
+        # Nearly every layer of the image has this folder in it, with the date
+        # of one of the packages dnf installed last. When that date moves, all
+        # those layers change and an update downloads about 3 GB more. So it
+        # keeps the date it had before nvidia-smi was added.
+        touch -d 2026-12-02T00:00:00Z /usr/lib/.build-id
+
         # Enable early KMS and VRAM preservation; disable Nouveau.
         install -d /usr/lib/modprobe.d
         cat > /usr/lib/modprobe.d/nvidia-monolith.conf <<'EOF'
