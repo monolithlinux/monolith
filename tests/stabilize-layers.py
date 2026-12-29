@@ -345,6 +345,35 @@ class WhatNoPackageOwns(Case):
         self.assertEqual(image.component("/usr/lib/fontconfig/cache/one.cache-9"), ("fontconfig-cache", "daily"))
         self.assertIn("Tagged 1 files in /usr/share/fonts/nerd-fonts as nerd-fonts.", out)
 
+    def test_cosmics_theme_bundles_share_a_component(self):
+        image = self.image()
+        ours = [image.file("/usr/share/backgrounds/cosmic/system76-dunes.png", size=self.module.OWN_LAYER_SIZE),
+                image.file("/usr/share/backgrounds/cosmic/seth-universe-red-dark.png"),
+                image.file("/usr/share/cosmic/com.system76.CosmicThemeBundle.dunes-dark.Theme/v2/base"),
+                image.file("/usr/share/icons/Universe - Red/apps/scalable/steam.svg")]
+        theirs = [image.file("/usr/share/backgrounds/cosmic/webb-inspired-wallpaper-system76.jpg"),
+                  image.file("/usr/share/cosmic/com.system76.CosmicBackground.Dark/v1/all"),
+                  image.file("/usr/share/icons/Cosmic/index.theme")]
+        image.package("cosmic", [(path, "file") for path in theirs])
+        out, err = self.run_ok(image)
+        for path in ours:
+            self.assertEqual(image.component(path), ("cosmic-theme-bundles", "quarterly"), path)
+        for path in theirs:
+            self.assertIsNone(image.component(path), path)
+        self.assertIn("Tagged 1 files in /usr/share/icons/Universe - * as cosmic-theme-bundles.", out)
+        self.assertNotIn("warning", err)
+
+    def test_an_edition_without_the_theme_bundles_says_nothing_about_them(self):
+        out, err = self.run_ok(self.image())
+        self.assertNotIn("cosmic-theme-bundles", out + err)
+
+    def test_a_missing_folder_is_reported(self):
+        image = self.image()
+        image.path("/usr/share/fonts/nerd-fonts").rmdir()
+        out, err = self.run_ok(image)
+        self.assertIn("warning: /usr/share/fonts/nerd-fonts is missing; nothing to tag as nerd-fonts", err)
+        self.assertIn("Tagged 0 files in /usr/share/fonts/nerd-fonts as nerd-fonts.", out)
+
     def test_boot_entries_of_the_build_are_removed(self):
         image = self.image()
         image.file("/boot/loader/entries/0123-6.1.conf", time=WRITTEN)

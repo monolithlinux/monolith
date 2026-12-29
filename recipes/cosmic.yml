@@ -45,10 +45,21 @@ modules:
 
   - type: script
     scripts:
+      # COSMIC's wallpapers and themes, which Fedora doesn't package yet. See
+      # the script.
+      - install-cosmic-theme-bundles.sh
       # Fails the build if COSMIC Terminal would fall back to another font,
       # other colours or the login shell. See the script.
       - check-cosmic-terminal.py
     snippets:
+      - |
+        # Every wallpaper that COSMIC's defaults and themes name has to be in
+        # the image. Where one is missing, the desktop is plain grey.
+        set -euxo pipefail
+        sed -n 's/^ *source: Path("\(.*\)"),$/\1/p' \
+          /usr/share/cosmic/com.system76.CosmicBackground.{Dark,Light}/v1/all \
+          /usr/share/cosmic/com.system76.CosmicThemeBundle.*.Background/v1/base |
+          sort -u | grep . | xargs -d '\n' ls -lL
       - |
         # fastfetch shows the mark built from whole cells here. COSMIC
         # Terminal leaves gaps between the block characters of the usual one.
