@@ -47,6 +47,7 @@ import time
 
 # Files that get a chunkah component, and so a layer, of their own instead of
 # sharing one with unrelated files: (directory, component, update interval).
+# With a * it is a pattern for files and directories that not every edition has.
 COMPONENTS = (
     # Installed by the fonts module in common.yml; Nerd Fonts releases a few
     # times a year.
@@ -54,6 +55,12 @@ COMPONENTS = (
     # Rebuilt by every build because they record folder timestamps; on their
     # own, their changes no longer pull other files' layers along.
     ("/usr/lib/fontconfig/cache", b"fontconfig-cache", b"daily"),
+    # COSMIC's themes and wallpapers, 60 MB that only change when
+    # install-cosmic-theme-bundles.sh gets a new commit.
+    ("/usr/share/backgrounds/cosmic/seth-*", b"cosmic-theme-bundles", b"quarterly"),
+    ("/usr/share/backgrounds/cosmic/system76-*", b"cosmic-theme-bundles", b"quarterly"),
+    ("/usr/share/cosmic/com.system76.CosmicThemeBundle.*", b"cosmic-theme-bundles", b"quarterly"),
+    ("/usr/share/icons/Universe - *", b"cosmic-theme-bundles", b"quarterly"),
 )
 
 # The small unowned files. Files from 1 MiB up already get a layer each from
@@ -321,15 +328,17 @@ def component_of(path):
         raise
 
 
-def tag(directory, component, interval):
-    if not os.path.isdir(ROOT + directory):
-        print(f"warning: {directory} is missing; nothing to tag as {component.decode()}", file=sys.stderr)
-        return 0
+def tag(pattern, component, interval):
+    tops = [top[len(ROOT):] for top in sorted(glob.glob(glob.escape(ROOT) + pattern))]
+    if not tops and "*" not in pattern:
+        print(f"warning: {pattern} is missing; nothing to tag as {component.decode()}", file=sys.stderr)
     tagged = 0
-    for path, info in walk(directory, os.lstat(ROOT + directory).st_dev):
-        if stat.S_ISREG(info.st_mode):
-            set_component(path, component, interval)
-            tagged += 1
+    for top in tops:
+        info = os.lstat(ROOT + top)
+        for path, info in walk(top, info.st_dev) if stat.S_ISDIR(info.st_mode) else [(top, info)]:
+            if stat.S_ISREG(info.st_mode):
+                set_component(path, component, interval)
+                tagged += 1
     return tagged
 
 
@@ -626,8 +635,10 @@ def main(argv):
         os.remove(path)
     print(f"Removed {len(boot_entries)} build-time boot entries.")
     try:
-        for directory, component, interval in COMPONENTS:
-            print(f"Tagged {tag(directory, component, interval)} files in {directory} as {component.decode()}.")
+        for pattern, component, interval in COMPONENTS:
+            tagged = tag(pattern, component, interval)
+            if tagged or "*" not in pattern:
+                print(f"Tagged {tagged} files in {pattern} as {component.decode()}.")
     except OSError as error:
         # Only the layer split depends on the tags, so keep building.
         print(f"warning: cannot tag files for chunkah: {error}", file=sys.stderr)

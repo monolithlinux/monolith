@@ -283,3 +283,5 @@ OpenDeck, Node.js and Monolith News are the same as on KDE. What's different:
   yet.
 - The update reminder at login and the Waywallen wallpaper plugin are KDE only.
 - Bazaar is the app store, as on KDE. COSMIC Store is removed.
+- COSMIC's own wallpapers and themes come from Monolith, because Fedora doesn't
+  package them yet. You'll find the themes in Settings, under Appearance.
