@@ -35,6 +35,14 @@ modules:
         rm -f /usr/bin/chsh /usr/bin/lchsh
         test ! -e /usr/bin/chsh
         test ! -e /usr/bin/lchsh
+      - |
+        # Most layers of the image have this folder in them, with the date of
+        # one of the packages dnf installed last. When that date moves, all
+        # those layers change, and an update downloads them again although
+        # their files are the same. So it stays at the date this edition had
+        # on 2026-12-29. Last, so no later package transaction can move it.
+        set -euxo pipefail
+        touch -d 2026-12-03T00:00:00Z /usr/lib/.build-id
 
   # After the last package change: the image has to have one day's updates
   # from Fedora and not parts of two, Plasma's core has to come from a single
