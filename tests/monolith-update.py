@@ -1634,6 +1634,34 @@ def item_rows_keep_the_current_one(w):
                         expect(len(shown) == n, "left out items that fit", case)
 
 
+@test
+def a_run_tells_monolith_news_how_far_it_is(w):
+    runtime = w.root / "run"
+    progress = runtime / "monolith-update/progress.json"
+    runtime.mkdir()
+    # rpm-ostree looks at the file while its step runs, and whether the run is locked.
+    w.stand_in("rpm-ostree", STAND_INS["rpm-ostree"].replace(
+        "  upgrade)\n", '  upgrade)\n    sleep 0.7; cat "$XDG_RUNTIME_DIR/monolith-update/progress.json" >"$SCENARIO/during"\n', 1))
+    code, _out, _err = w.run("--only", "system,flatpak", XDG_RUNTIME_DIR=str(runtime))
+    expect(code == 0, "the run failed", code)
+    during = json.loads((w.scenario / "during").read_text())
+    expect([during[k] for k in ("phase", "step", "title", "number", "count", "failed")]
+           == ["run", "system", "Monolith", 1, 2, []], "wrong while it runs", during)
+    after = json.loads(progress.read_text())
+    expect([after[k] for k in ("phase", "progress", "failed", "stopped")] == ["done", 1.0, [], False],
+           "wrong once it's over", after)
+    with open(runtime / "monolith-update/lock", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if the run still held it
+    # A step that fails is named, with its reason.
+    w.flag("flatpak-update---user-fails")
+    w.run("--only", "flatpak", XDG_RUNTIME_DIR=str(runtime))
+    failed = json.loads(progress.read_text())["failed"]
+    expect(failed and failed[0][0] == "Flatpaks" and failed[0][1], "the failed step isn't named", failed)
+    # A folder it can't write to never stops the update.
+    code, out, _err = w.run("--only", "system", XDG_RUNTIME_DIR=str(w.root / "os-release"))
+    expect(code == 0 and "is ready" in out, "a bad runtime folder stopped the update", out)
+
+
 def main():
     if sys.argv[1:2] == ["demo"]:
         w = World()

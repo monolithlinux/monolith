@@ -17,7 +17,9 @@ import importlib.util
 import os
 import sys
 import tempfile
+import time
 import traceback
+import types
 
 # Loading /usr/bin/monolith-news must not leave a __pycache__ in the image.
 sys.dont_write_bytecode = True
@@ -51,6 +53,16 @@ body = "Just text."
 
 class Problem(Exception):
     pass
+
+
+def made_up_computer(news):
+    """A computer whose next build brings the first announcement, so the window
+    shows its headings, the update button and an app to install."""
+    day = news.datetime.datetime(2026, 1, 1, 12, tzinfo=news.datetime.timezone.utc)
+    build = news.Build("ghcr.io/monolithlinux/kde", "latest", "sha256:0", day)
+    return types.SimpleNamespace(
+        status=lambda check: news.Status("available", build), run=lambda: None,
+        catalog=lambda: {"Status": ("status", "not installed")}, terminal=lambda: ["true"])
 
 
 def load(path):
@@ -111,9 +123,16 @@ def check(root):
         if window is None:
             raise Problem("Monolith News built no window.")
         rows = window.findChild(QtWidgets.QListWidget)
-        seen["rows"] = rows.count()
+        # What the computer answers comes from another thread.
+        until = time.monotonic() + 30
+        while rows.count() < 4 and not raised and time.monotonic() < until:
+            turn()
+        title = window.findChild(QtWidgets.QLabel, "panelTitle")
+        seen["panel"] = title.text() if title is not None else None
+        stories = [row for row in range(rows.count()) if rows.item(row).flags()]
+        seen["rows"], seen["headings"] = len(stories), rows.count() - len(stories)
         seen["texts"] = []
-        for row in range(rows.count()):
+        for story, row in enumerate(stories):
             rows.setCurrentRow(row)
             window.update()
             # Paints the window, and deletes the announcement shown before.
@@ -122,9 +141,9 @@ def check(root):
                 break
             picture = window.grab().toImage()
             seen["texts"] += [view.toPlainText() for view in window.findChildren(QtWidgets.QTextBrowser)]
-            # Painted with the window's own colors: the list's side and the bar at the bottom.
-            seen[row] = (picture.pixelColor(4, picture.height() // 2).name(),
-                         picture.pixelColor(picture.width() // 2, picture.height() - 4).name())
+            # Painted with the window's own colors: the list's side and the reading pane.
+            seen[story] = (picture.pixelColor(4, picture.height() // 2).name(),
+                           picture.pixelColor(picture.width() // 2, picture.height() - 4).name())
         seen["families"] = set(QtGui.QFontDatabase.families())
         window.close()
         return 0
@@ -134,7 +153,8 @@ def check(root):
     try:
         # "cache" also shows the note about saved announcements.
         code = news.run_gui(news.FeedResult(tuple(announcements), "cache"),
-                            news.NewsState(frozenset(), frozenset()), refresh=False, record=False)
+                            news.NewsState(frozenset(), frozenset()), refresh=False, record=False,
+                            computer=made_up_computer(news))
     except Problem:
         raise
     except Exception:  # pylint: disable=broad-exception-caught
@@ -149,7 +169,10 @@ def check(root):
         raise Problem(f"Monolith News ended with {code} and listed {seen.get('rows')} of 2 announcements.")
     if len(seen["texts"]) != 2 or "more code" not in seen["texts"][0] or seen["texts"][1] != "Just text.":
         raise Problem(f"Monolith News showed other text than the announcements': {seen['texts']}")
-    colors = (news.Color.SIDEBAR, news.Color.CHROME)
+    if (seen["headings"], seen["panel"]) != (2, "Update available"):
+        raise Problem(f"Monolith News didn't show the computer's updates: {seen['headings']} of 2 headings, "
+                      f"and {seen['panel']!r}.")
+    colors = (news.Color.SIDEBAR, news.Color.WINDOW)
     for row in range(2):
         if seen[row] != colors:
             raise Problem(f"Monolith News wasn't painted in its own colors: {seen[row]} where "

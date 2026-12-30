@@ -2956,6 +2956,13 @@ main() {
         __action) internal_action "$@" ;;
         # App IDs and names for `monolith __complete`.
         __ids) for tool in "${ALL_TOOLS[@]}"; do printf '%s\t%s\n' "$tool" "$(tool_name "$tool")"; done ;;
+        # Whether each app is installed, for Monolith News.
+        __status)
+            refresh_status "${ALL_TOOLS[@]}"
+            for tool in "${ALL_TOOLS[@]}"; do
+                printf '%s\t%s\t%s\n' "$tool" "$(tool_name "$tool")" "${ROW_STATUS[$tool]}"
+            done
+            ;;
         # The same for everything the catalog has, whatever this computer is
         # offered. The daily download check runs where there is no Ghostty.
         __catalog) for tool in "${EVERY_TOOL[@]}"; do printf '%s\t%s\n' "$tool" "$(tool_name "$tool")"; done ;;

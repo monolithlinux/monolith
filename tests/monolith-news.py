@@ -46,6 +46,7 @@ QT_PALETTE_ROLES = {
 # What the window builds from QtWidgets and from its own classes that isn't a widget.
 NOT_WIDGETS = {"QApplication", "QVBoxLayout", "QHBoxLayout", "FlowLayout", "QListWidgetItem",
                "QSizePolicy", "NewsDelegate", "Bridge"}
+UTC = datetime.timezone.utc
 WANTED_QT = os.environ.get("NEWS_TEST_QT")
 if WANTED_QT in BINDINGS:
     for other in BINDINGS:
@@ -134,6 +135,11 @@ class NewsTests(unittest.TestCase):
             raise response
         return io.BytesIO(response)
 
+    def check_gui(self, **wanted):
+        given = dict(self.gui.call_args.kwargs)
+        self.assertIsInstance(given.pop("computer"), self.app.Computer)
+        self.assertEqual(given, wanted)
+
     def login(self, *responses):
         """Run the login check; return (ids, source, dismissed) for an opened window, else None."""
         self.responses = list(responses)
@@ -144,7 +150,7 @@ class NewsTests(unittest.TestCase):
         if not self.gui.called:
             return None
         result, state = self.gui.call_args.args
-        self.assertEqual(self.gui.call_args.kwargs, {"refresh": False, "record": True})
+        self.check_gui(refresh=False, record=True)
         return [announcement.id for announcement in result.announcements], result.source, state.dismissed
 
     def test_repository_feed_is_valid(self):
@@ -231,14 +237,16 @@ class NewsTests(unittest.TestCase):
             entry("path-number", install_path=["monolith", 3]),
             entry("long-path", install_path=["step"] * 6),
             entry("two-line-note", note="Reboot\nfirst."),
+            entry("since-a-day").replace("body", "since = 2026-01-01\nbody"),
+            entry("since-no-zone").replace("body", "since = 2026-01-01T10:00:00\nbody"),
         ))
         self.assertEqual([(a.id, a.date) for a in announcements], [
             ("y", datetime.date(2026, 3, 1)),
             ("z", datetime.date(2026, 3, 1)),
             ("x", datetime.date(2026, 1, 1)),
         ])
-        self.assertEqual(len(problems), 12)
-        for problem, index in zip(problems, (2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)):
+        self.assertEqual(len(problems), 14)
+        for problem, index in zip(problems, (2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)):
             self.assertTrue(problem.startswith(f"announcement {index}: "), problem)
 
     def test_optional_display_fields(self):
@@ -400,7 +408,7 @@ class NewsTests(unittest.TestCase):
         result, state = self.gui.call_args.args
         self.assertEqual([announcement.id for announcement in result.announcements], ["b", "a"])
         self.assertEqual(state, self.app.NewsState(frozenset(), frozenset()))
-        self.assertEqual(self.gui.call_args.kwargs, {"refresh": False, "record": False})
+        self.check_gui(refresh=False, record=False)
         self.opener.assert_not_called()
         for variable in ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
             self.assertFalse(Path(self.env[variable]).exists(), variable)
@@ -450,6 +458,181 @@ class NewsTests(unittest.TestCase):
         # Breeze builds this widget itself, so only the style sheet can reach it.
         self.assertIn(f"QFocusFrame {{ selection-background-color: {self.app.Color.SELECTION}; }}",
                       self.app.STYLESHEET)
+
+
+def deployment(version_day, digest="sha256:aa", tag="latest", image="ghcr.io/monolithlinux/kde", **more):
+    built = datetime.datetime(2026, 12, version_day, 12, tzinfo=UTC)
+    return {"container-image-reference": f"ostree-image-signed:docker://{image}:{tag}",
+            "container-image-reference-digest": digest, "timestamp": int(built.timestamp()), **more}
+
+
+class ComputerTests(unittest.TestCase):
+    """What the window makes of rpm-ostree, the catalog and a running update."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="monolith news computer ")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        patch = mock.patch.dict(os.environ, {
+            "HOME": str(self.root), "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_RUNTIME_DIR": str(self.root / "run"), "PATH": str(self.root / "bin")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        (self.root / "bin").mkdir()
+        self.app = load_app("monolith_news_computer_test")
+
+    def program(self, name, text):
+        path = self.root / "bin" / name
+        path.write_text(f"#!/bin/bash\n{text}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def read(self, *deployments, newest=("sha256:aa",), days=None, transaction=None):
+        return self.app.read_status({"deployments": list(deployments), "transaction": transaction},
+                                    None if newest is None else frozenset(newest), days)
+
+    def test_every_state(self):
+        here, new = deployment(15, booted=True), deployment(29, "sha256:bb")
+        say = self.app.panel_for
+        cases = (
+            (self.read(here), "current", "Up to date", "You're on the Dec 15 build.", ["check"]),
+            (self.read(here, newest=("sha256:bb",)), "available", "Update available",
+             "You're on the Dec 15 build.", ["update"]),
+            (self.read(new, here), "restart", "Ready to restart", "Dec 29 build downloaded.", ["restart"]),
+            (self.read(here, newest=None), "offline", "Couldn't check for updates",
+             "You're on the Dec 15 build.", ["check"]),
+            (self.read(here, days=6), "current", "Up to date", "You're on the Dec 15 build.", ["check"]),
+            (self.read(here, days=7), "apps", "Time to update your apps",
+             "The last full update was 7 days ago.", ["update"]),
+            (self.read(deployment(15, tag="20261215", booted=True), newest=("sha256:bb",)), "paused",
+             "Updates are paused", "You went back to the Dec 15 build.", ["resume"]),
+            (self.read(here, transaction=["AutomaticUpdateTrigger", ":1.4", "/"]), "busy",
+             "Updating in the background", "The daily update is running.", []),
+            (self.read(here, transaction=["PkgChange", ":1.4", "/"]), "busy",
+             "Updating in the background", "Another update is running.", []),
+            (self.read(deployment(29, tag="20261110"), here), "restart", "Ready to restart",
+             "Your next restart switches to another build.", ["restart"]),
+            (self.read(deployment(15), here), "restart", "Ready to restart",
+             "A change to your system is waiting.", ["restart"]),
+            (self.read(deployment(15, image="ghcr.io/ublue-os/bazzite", booted=True)), "unknown",
+             "Update everything", "Monolith, your apps and your tools.", ["update"]),
+            (self.read(), "unknown", "Update everything", "Monolith, your apps and your tools.", ["update"]),
+        )
+        for status, state, title, text, actions in cases:
+            with self.subTest(state=state, text=text):
+                panel = say(status)
+                self.assertEqual((status.state, panel.title, panel.text), (state, title, text))
+                self.assertEqual([action for action, _label, _main in panel.buttons], actions)
+        for broken in (None, [], {"deployments": None}, {"deployments": ["x"]}):
+            self.assertEqual(self.app.read_status(broken, None, None).state, "unknown")
+
+    def test_a_layered_computer_goes_by_its_base_image(self):
+        layered = deployment(20, booted=True, **{"base-timestamp": deployment(15)["timestamp"]})
+        self.assertEqual(self.read(layered).running.day, "Dec 15")
+
+    def test_a_run_and_how_it_ended(self):
+        say, run = self.app.panel_for, self.app.Run
+        status = self.read(deployment(15, booted=True), newest=("sha256:bb",))
+        going = say(status, run(True, "run", "flatpak", "Flatpaks", 2, 4, 0.6))
+        self.assertEqual((going.title, going.text, going.progress, going.sun, going.buttons),
+                         ("Updating Flatpaks", "Step 2 of 4. You can keep working.", 0.6, 0.6, ()))
+        self.assertEqual(say(status, run(True)).text, "Getting ready.")
+        self.assertEqual(say(status, run(True, "run", "firmware", "Firmware", 4, 4)).title, "Checking firmware")
+        one = say(status, ended=run(False, "done", failed=(("Monolith", "No connection"),)))
+        self.assertEqual((one.title, one.text), ("Update didn't finish", "Monolith: No connection"))
+        two = say(status, ended=run(False, "done", failed=(("Monolith", "x"), ("Flatpaks", "y"))))
+        self.assertEqual(two.text, "Monolith and Flatpaks didn't update.")
+        self.assertEqual(say(status, ended=run(False, "run")).title, "Update stopped")
+        self.assertEqual(say(status, ended=run(False, "done")).title, "Update available")
+        # A build that waits still wants its restart when something else failed.
+        waiting = self.read(deployment(29, "sha256:bb"), deployment(15, booted=True))
+        after = say(waiting, ended=run(False, "done", failed=(("Flatpaks", "y"),)))
+        self.assertEqual((after.title, after.text),
+                         ("Ready to restart", "Dec 29 build downloaded. Flatpaks didn't update."))
+        self.assertEqual([b[0] for b in say(waiting, asking=True).buttons], ["later", "reboot"])
+
+    def test_where_an_announcement_belongs(self):
+        def story(day, since=None):
+            data = entry("a", f"2026-12-{day:02}")
+            if since:
+                data = data.replace("body", f"since = {since}\nbody")
+            return self.app.parse_feed(feed(data))[0][0]
+
+        here, new = deployment(15, booted=True), deployment(20, "sha256:bb")
+        status = self.read(new, here)
+        for announcement, place in ((story(14), "here"), (story(15), "here"), (story(16), "restart"),
+                                    (story(20), "restart"), (story(21), "next"),
+                                    # A time decides where the day alone can't.
+                                    (story(15, "2026-12-15T11:59:00Z"), "here"),
+                                    (story(15, "2026-12-15T12:01:00Z"), "restart")):
+            self.assertEqual(self.app.where(announcement, status), place)
+        self.assertEqual(self.app.where(story(14), None), "")
+        self.assertEqual(self.app.where(story(14), self.app.Status("unknown")), "")
+        # An evening in Chicago is the next day in UTC.
+        late = {**here, "timestamp": int(datetime.datetime(2026, 12, 16, 3, tzinfo=UTC).timestamp())}
+        self.assertEqual(self.app.where(story(16), self.read(late)), "next")
+
+    def test_only_update_hints_are_left_out(self):
+        for note in ("Not there yet? Update Monolith and reboot first.",
+                     "Don't see System tools yet? Update Monolith and restart first."):
+            self.assertRegex(note, self.app.UPDATE_HINT)
+        self.assertNotRegex("Update Monolith and reboot first. Then sign in again.", self.app.UPDATE_HINT)
+
+    def test_the_newest_build_is_looked_up_once(self):
+        status = json.dumps({"deployments": [deployment(15, booted=True)]})
+        self.program("rpm-ostree", f"echo '{status}'")
+        self.program("skopeo", f"""echo x >>'{self.root}/asked'; echo '{{"manifests": [{{"digest": "sha256:aa"}}]}}'""")
+        computer = self.app.Computer()
+        self.assertEqual([computer.status(check).state for check in (True, False, True)], ["current"] * 3)
+        self.assertEqual((self.root / "asked").read_text(), "x\nx\n")
+        self.program("skopeo", """echo '{"manifests": [{"digest": "sha256:bb"}]}'""")
+        self.assertEqual(computer.status(True).state, "available")
+        self.program("skopeo", "exit 1")
+        self.assertEqual(computer.status(True).state, "offline")
+        # The full update's record is the updater's own.
+        self.assertIn('"monolith/update-reminder/last-update"',
+                      (SHARED / "usr/libexec/monolith/update").read_text(encoding="utf-8"))
+
+    def test_terminals(self):
+        computer = self.app.Computer()
+        self.assertIsNone(computer.terminal())
+        self.assertFalse(computer.in_terminal("true"))
+        self.program("cosmic-term", "")
+        self.assertEqual(computer.terminal()[:2], ["cosmic-term", "-e"])
+        # What it runs gets its words unharmed, and waits for Enter.
+        ran = subprocess.run(["/bin/bash", *computer.terminal()[3:], "/bin/echo", "a b", "$c"], input="\n",
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(ran.stdout, "a b $c\n\nPress Enter to close this window.")
+        self.program("ghostty", "")
+        self.assertEqual(computer.terminal(), ["ghostty", "--wait-after-command=true", "-e"])
+
+    def test_the_updaters_progress_file(self):
+        """The updater writes it and News reads it, so try the two together."""
+        self.assertIsNone(self.app.Computer.run())
+        (self.root / "run").mkdir()
+        updater = load_app("monolith_update_for_news", SHARED / "usr/libexec/monolith/update")
+        session = updater.Session(updater.Log(None))
+        session.found = [updater.System(), updater.Firmware()]
+        session.step, session.phase = session.found[0], "run"
+        session.step.state, session.step.fraction = "running", 0.5
+        follow = updater.Follow(session)
+        follow.tell(force=True)
+        # News asks from another process, so here the lock is asked for by one.
+        code = ("import importlib.machinery as m, importlib.util as u, sys\nsys.dont_write_bytecode = True\n"
+                f"l = m.SourceFileLoader('n', {str(APP)!r}); n = u.module_from_spec(u.spec_from_loader('n', l))\n"
+                "sys.modules['n'] = n; l.exec_module(n); r = n.Computer.run()\n"
+                "print(r.alive, r.phase, r.step, r.title, r.number, r.count, r.progress, r.failed)")
+
+        def news():
+            return subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+
+        self.assertEqual(news(), "True run system Monolith 1 2 0.4 ()")
+        session.step.state, session.step.result = "done", updater.Result(updater.FAIL, "No connection")
+        session.step, session.phase = None, "done"
+        follow.close()
+        self.assertEqual(news(), "False done   0 2 0.8 (('Monolith', 'No connection'),)")
+        (self.root / "run/monolith-update/progress.json").write_text("{")
+        self.assertIsNone(self.app.Computer.run())
 
 
 @unittest.skipIf(QT is None, NO_QT)
@@ -573,6 +756,120 @@ class WindowTests(unittest.TestCase):
         self.assertEqual({role.name for role in self.roles}, QT_PALETTE_ROLES)
         # The window was drawn with the binding these tests looked at.
         self.assertEqual(self.app.load_qt().name, QT)
+
+    def turn_until(self, done, seconds=20):
+        """Let Qt's event loop go round until DONE() holds."""
+        loop = QtCore.QEventLoop()
+        timer = QtCore.QTimer()
+        timer.timeout.connect(lambda: done() and loop.quit())
+        timer.start(10)
+        QtCore.QTimer.singleShot(seconds * 1000, loop.quit)
+        loop.exec()
+        timer.stop()
+        self.assertTrue(done(), "it never got there")
+
+    def test_an_update_from_the_button_to_the_restart(self):
+        app = self.app
+        day = datetime.datetime(2026, 1, 15, 12, tzinfo=UTC)
+        old = app.Build("ghcr.io/monolithlinux/kde", "latest", "sha256:aa", day)
+        new = app.Build("ghcr.io/monolithlinux/kde", "latest", "sha256:bb", day + datetime.timedelta(days=30))
+        did = []
+
+        class Computer:
+            """A computer that does what it's told and writes it down."""
+            now, going, terminal_ok = app.Status("available", old), None, True
+            apps = {"Sidra": ("sidra", "not installed")}
+
+            def status(self, check):
+                return self.now
+
+            def run(self):
+                return self.going
+
+            def catalog(self):
+                return dict(self.apps)
+
+            def terminal(self):
+                return ["ghostty"]
+
+            def in_terminal(self, *command):
+                did.append(command[1:])
+                return True
+
+            def update(self):
+                did.append("update")
+                return types.SimpleNamespace(poll=lambda: None)
+
+            def restart(self):
+                did.append("reboot")
+                return True
+
+        computer = Computer()
+        announcements, problems = app.parse_feed(feed(
+            entry("a", "2026-02-01", title="New", note="Not there yet? Update Monolith and reboot first.",
+                  install_path=["monolith", "Media", "Sidra"]),
+            entry("b", "2026-01-01", title="Old")))
+        self.assertEqual(problems, [])
+
+        def drive():
+            window = self.window()
+            rows = window.findChild(QtWidgets.QListWidget)
+
+            def says():
+                return (window.findChild(QtWidgets.QLabel, "panelTitle").text(),
+                        window.findChild(QtWidgets.QLabel, "panelText").text())
+
+            def button(text):
+                return next((b for b in window.findChildren(QtWidgets.QAbstractButton)
+                             if b.text() == text and b.isVisible()), None)
+
+            def titles():
+                return [rows.item(row).text() for row in range(rows.count())]
+
+            def labels():
+                return [w.text() for w in window.findChildren(QtWidgets.QLabel) if w.isVisible()]
+
+            self.turn_until(lambda: rows.count() == 4 and button("Install"))
+            self.assertEqual(titles(), ["In your next update", "New", "On this computer", "Old"])
+            self.assertEqual(rows.currentRow(), 1)
+            # The list says it comes with an update, so the note doesn't.
+            self.assertFalse([text for text in labels() if "reboot first" in text])
+            # A heading can't be picked, and the arrow keys pass it.
+            self.assertFalse(rows.item(2).flags())
+            button("Install").click()
+            button("Update").click()
+            self.assertEqual(says(), ("Updating", "Getting ready."))
+            self.assertIsNone(button("Update"))
+            computer.going = app.Run(True, "run", "flatpak", "Flatpaks", 2, 4, 0.5)
+            self.turn_until(lambda: says()[0] == "Updating Flatpaks")
+            computer.now = app.Status("restart", old, new)
+            computer.going = app.Run(False, "done", count=4, progress=1.0)
+            self.turn_until(lambda: button("Restart to finish"))
+            self.assertEqual(titles()[0], "After you restart")
+            self.assertIsNotNone(button("What changed"))
+            # The link doesn't narrow the words beside the logo.
+            self.assertGreater(window.findChild(QtWidgets.QLabel, "panelTitle").width(), 170)
+            for text in ("Restart to finish", "Later", "Restart to finish", "Restart"):
+                self.turn_until(lambda text=text: button(text))
+                button(text).click()
+            self.turn_until(lambda: "reboot" in did)
+            self.assertEqual(did, [("install", "sidra"), "update", "reboot"])
+            # An announcement picked by hand stays open when the list changes.
+            rows.setCurrentRow(3)
+            computer.now = app.Status("current", new)
+            computer.going = app.Run(True, "run", "system", "Monolith", 1, 4, 0.1)
+            self.turn_until(lambda: says()[0] == "Updating Monolith")
+            computer.going = app.Run(False, "done")
+            self.turn_until(lambda: says()[0] == "Up to date")
+            self.assertEqual((titles(), rows.currentRow()), (["On this computer", "New", "Old"], 2))
+            window.close()
+            return 0
+
+        with mock.patch.object(QtWidgets.QApplication, "exec", lambda *args: drive()):
+            code = app.run_gui(app.FeedResult(tuple(announcements), "network"),
+                               app.NewsState(frozenset(), frozenset()),
+                               refresh=False, record=False, computer=computer)
+        self.assertEqual(code, 0)
 
     def test_an_error_in_a_handler_leaves_the_window_open(self):
         # PySide6 prints the error and carries on. PyQt6 ends the program unless the
@@ -699,7 +996,7 @@ class BuildCheckTests(unittest.TestCase):
         breakages = (
             # An error while painting: both bindings report it and carry on.
             ("RuntimeError: broken while painting",
-             "            painter.setBrush(QtGui.QColor(Color.PILL))\n",
+             "            painter.scale(scale, scale)\n",
              "            raise RuntimeError('broken while painting')\n"),
             # An error before the window is up.
             ("RuntimeError: broken before the window",
@@ -707,7 +1004,7 @@ class BuildCheckTests(unittest.TestCase):
              "    raise RuntimeError('broken before the window')\n"),
             # A window that follows the desktop's colors.
             ("wasn't painted in its own colors",
-             'QFrame#footerBar {{ background: {Color.CHROME};', 'QFrame#footerBar {{ background: #123456;'),
+             "    \"Window\": Color.WINDOW, \"WindowText\"", "    \"Window\": \"#123456\", \"WindowText\""),
             # A reading pane that stays empty.
             ("showed other text than the announcements'",
              "            self.setDocument(document)\n",
@@ -716,7 +1013,10 @@ class BuildCheckTests(unittest.TestCase):
             ("showed other text than the announcements'",
              "    news_list.currentRowChanged.connect(selected)\n", "    del selected\n"),
             ("listed 1 of 2 announcements",
-             "        listed = list(feed.announcements)\n", "        listed = list(feed.announcements)[:1]\n"),
+             "        rows = headed(feed.announcements)\n", "        rows = headed(feed.announcements[:1])\n"),
+            # A panel that never hears from the computer.
+            ("didn't show the computer's updates",
+             "        status = found or Status(\"unknown\")\n", "        status = Status(\"unknown\")\n"),
         )
         for message, old, new in breakages:
             with self.subTest(new.strip().splitlines()[-1].strip()), \

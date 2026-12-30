@@ -788,6 +788,12 @@ test_apps_no_longer_offered_are_left_alone() {
     run_monolith list >"$case_root/list.log"
     grep -Eq '^Developer CLIs +Tea +installed ' "$case_root/list.log" ||
         fail 'list did not show Tea beside the leftover markers'
+    # Monolith News reads the same states, separated by tabs.
+    run_monolith __status >"$case_root/status.log"
+    grep -Fxq $'tea\tTea\tinstalled' "$case_root/status.log" || fail 'Monolith News would not see that Tea is installed'
+    grep -Fxq $'superfile\tSuperfile\tnot installed' "$case_root/status.log" ||
+        fail 'Monolith News would not offer to install Superfile'
+    [ "$(cut -f 1,2 "$case_root/status.log")" = "$(run_monolith __ids)" ] || fail 'the states are not one per app'
     [ "$(tail -n +3 "$case_root/list.log" | wc -l)" -eq "$(run_monolith __ids | wc -l)" ] ||
         fail 'list showed something other than the catalog entries'
     for gone in "${no_longer_offered[@]}"; do

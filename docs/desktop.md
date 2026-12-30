@@ -244,6 +244,15 @@ Monolith News shows project announcements, such as things you need to do and
 notable changes. It lists all announcements beside the one you're reading and marks
 the ones you haven't opened yet.
 
+The top of the window shows whether Monolith is up to date. **Update** runs
+`monolith update` and shows its progress there. You can close the window while
+it works. Once a new build is downloaded the button says **Restart to finish**,
+and it asks before it restarts. **What changed** opens the build's release notes.
+
+The list shows which announcements come with your next update or restart, and
+which are already on this computer. When an announcement is about one app from
+`monolith`, **Install** opens a terminal and installs it.
+
 At login it downloads [`news/announcements.toml`](../news/announcements.toml) from
 the `main` branch and opens only if there's an announcement you haven't dismissed.
 Closing the window dismisses what it showed. To read older announcements, open
@@ -257,7 +266,7 @@ saved in `~/.local/state/monolith/news/`.
 
 Add an entry with a new `id` at the top of `news/announcements.toml`. The comment
 at the top of that file explains every field, including the optional category,
-**Get it** steps and note. Changes reach users as soon as they're merged, without
+**Get it** steps, note and `since`. Changes reach users as soon as they're merged, without
 an image rebuild. Editing an existing entry doesn't show it again to people who
 dismissed it; publish a new `id` for that.
 
