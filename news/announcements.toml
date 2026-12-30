@@ -18,14 +18,42 @@
 #                 at most 5 steps of one line and at most 40 characters each
 #   body          Markdown; raw HTML is shown as plain text
 #   note          optional tip shown below the body; one line, at most 240 characters
+#   since         optional time, such as 2026-01-31T18:00:00Z. Monolith News says an
+#                 announcement comes with the next update until the computer runs a
+#                 build made on its date or later. When the change was merged late
+#                 that day, give the time here and only builds made after it count.
+#                 For news that needs no update, give a time in the past
 #   links         optional, at most 3 buttons: { label = "...", url = "https://..." }
 #                 (labels: one line, at most 40 characters)
 #
-# Older Monolith images ignore category, install_path, and note, so keep anything
-# essential in body.
+# Older Monolith images ignore category, install_path, note, and since, so keep
+# anything essential in body. A note that ends in "Update Monolith and reboot
+# first." is left out where the window already says so.
 #
 # Preview before opening a pull request (does not touch your read state):
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
+
+[[announcements]]
+id = "2026-12-30-update-from-news"
+date = 2026-12-30
+title = "You can update Monolith from this window"
+category = "Monolith"
+body = """
+Monolith News now has an **Update** button. It updates Monolith, your Flatpaks
+and your other apps, the same as `monolith update`, and shows how far along it
+is. You can close the window while it works.
+
+Monolith still downloads new builds by itself every day. When one is ready, the
+button says **Restart to finish**, and it asks before it restarts.
+
+The list now shows which news comes with your next update and which is already
+on your computer. When a post is about one app from `monolith`, you can install
+it with the **Install** button.
+"""
+note = "Don't see the button yet? Update Monolith and reboot first."
+links = [
+  { label = "Monolith News guide", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#monolith-news" },
+]
 
 [[announcements]]
 id = "2026-12-27-flectar-mail"

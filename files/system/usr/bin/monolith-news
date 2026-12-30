@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import datetime
 import fcntl
+import hashlib
 import html
 import http.client
 import json
@@ -14,6 +15,8 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -44,11 +47,28 @@ MAX_STEP_CHARS = 40
 MAX_NOTE_CHARS = 240
 MAX_LINKS = 3
 MAX_LABEL_CHARS = 40
-FOOTER_LINKS = (
+MENU_LINKS = (
     ("Issues", REPOSITORY_URL + "/issues"),
     ("Releases", REPOSITORY_URL + "/releases"),
     ("Project page", REPOSITORY_URL),
+    ("Older announcements", HISTORY_URL),
 )
+# What the window needs from Monolith itself. From a checkout of the repository
+# these are the checkout's own, so a change can be tried without an image.
+LIBEXEC = Path(__file__).resolve().parent.parent / "libexec/monolith"
+IMAGES = "ghcr.io/monolithlinux/"
+SIGNED = "ostree-image-signed:docker://"
+# Dates in the feed are days in Chicago, where Monolith is made. An hour more in
+# summer makes no difference to which day a build belongs to.
+FEED_TIME = datetime.timezone(datetime.timedelta(hours=-6))
+# monolith update touches this after a full run; a week without one is worth a word.
+LAST_UPDATE = "monolith/update-reminder/last-update"
+UPDATE_DAYS = 7
+# How often the window looks at a running update, and at rpm-ostree when it is busy.
+FOLLOW_MILLISECONDS = 500
+BUSY_SECONDS = 5
+# A note that only says to update first. The window says that itself.
+UPDATE_HINT = re.compile(r"\bUpdate Monolith and (reboot|restart) first\.\Z")
 STATUS_CHECKING = "Checking for announcements…"
 STATUS_CACHED = "Couldn't reach GitHub — showing saved announcements."
 STATUS_UNAVAILABLE = "Couldn't reach GitHub. Check your connection and try again."
@@ -87,8 +107,9 @@ class Color:
     ACCENT_LIGHT = "#f0b65c"
     ON_ACCENT = "#1a1408"
     SWITCH_OFF = "#3a3f46"
-    # rgba(232, 163, 61, 0.14) over WINDOW, the only background behind the pill.
-    PILL = "#383126"
+    # The logo's middle slab and the empty part of a progress bar.
+    SLAB = "#a9adb4"
+    TRACK = "#33373e"
     # Not from the handoff: Breeze Dark's colors for text, selected text and window
     # backgrounds. The body, selections and the strip behind the reading pane's scroll
     # bar were drawn in them while they still followed the desktop's color scheme, and
@@ -123,10 +144,13 @@ PALETTE_UNFOCUSED = {"Highlight": Color.SELECTION_UNFOCUSED}
 STYLESHEET = f"""
 QFocusFrame {{ selection-background-color: {Color.SELECTION}; }}
 QFrame#sidebar {{ background: {Color.SIDEBAR}; border: none; border-right: 1px solid {Color.DIVIDER}; }}
-QFrame#olderBar {{ background: {Color.SIDEBAR}; border: none; border-top: 1px solid {Color.DIVIDER}; }}
+QFrame#computer {{ background: {Color.SIDEBAR}; border: none; border-bottom: 1px solid {Color.DIVIDER}; }}
+QFrame#sideFoot {{ background: {Color.SIDEBAR}; border: none; border-top: 1px solid {Color.DIVIDER}; }}
+QMenu {{ background: {Color.SELECTED}; border: 1px solid {Color.SWITCH_OFF}; padding: 5px; }}
+QMenu::item {{ color: {Color.TEXT}; background: transparent; padding: 7px 18px 7px 10px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {Color.RING}; }}
 QFrame#getIt {{ background: {Color.INSET}; border: 1px solid {Color.INSET_BORDER}; border-radius: 8px; }}
 QFrame#note {{ background: {Color.HOVER}; border: none; border-radius: 8px; }}
-QFrame#footerBar {{ background: {Color.CHROME}; border: none; border-top: 1px solid {Color.DIVIDER}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar::handle:vertical {{ background: {Color.RING}; border-radius: 3px; min-height: 32px; margin: 2px; }}
 QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed {{ background: {Color.FAINT}; }}
@@ -151,6 +175,8 @@ class Announcement:
     body: str
     note: str | None
     links: tuple[Link, ...]
+    # Only builds made at this time or later have what the announcement is about.
+    since: datetime.datetime | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -276,9 +302,12 @@ def parse_announcement(entry: object) -> Announcement:
         if not isinstance(url, str) or not URL_PATTERN.fullmatch(url):
             raise ValueError("link urls must start with https:// and contain no spaces")
         parsed.append(Link(label, url))
+    since = entry.get("since")
+    if since is not None and not (isinstance(since, datetime.datetime) and since.tzinfo):
+        raise ValueError("since must be a time with a zone such as 2026-01-31T18:00:00Z")
     return Announcement(id=identifier, date=date, title=title, category=category,
                         install_path=install_path, body=body.strip(), note=note,
-                        links=tuple(parsed))
+                        links=tuple(parsed), since=since)
 
 
 def parse_feed(data: bytes) -> tuple[list[Announcement], list[str]]:
@@ -421,6 +450,306 @@ def set_login_check(enabled: bool) -> None:
         atomic_write(path, LOGIN_OVERRIDE.encode())
 
 
+# --- this computer -------------------------------------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class Build:
+    """One build of Monolith, as rpm-ostree lists it."""
+
+    image: str  # ghcr.io/monolithlinux/kde
+    tag: str    # latest, a date such as 20261215, or pr-99-45
+    digest: str
+    built: datetime.datetime | None
+
+    @property
+    def day(self) -> str:
+        """The day the build is known by, in release notes and monolith rollback."""
+        return f"{self.built:%b} {self.built.day}" if self.built else ""
+
+    def has(self, announcement: Announcement) -> bool:
+        """Does this build have what the announcement is about?"""
+        if self.built is None:
+            return True
+        if announcement.since is not None:
+            return self.built >= announcement.since
+        return self.built.astimezone(FEED_TIME).date() >= announcement.date
+
+
+@dataclasses.dataclass(frozen=True)
+class Status:
+    """Where this computer stands with updates.
+
+    state is one of
+      unknown    not a Monolith build, or rpm-ostree didn't answer
+      busy       rpm-ostree is at work, such as on the daily update
+      restart    a build waits for the next restart
+      paused     monolith rollback picked this build, so updates are off
+      offline    the newest build couldn't be looked up
+      available  there is a newer build
+      apps       the newest build, but no full update for a week
+      current    nothing to do
+    """
+
+    state: str
+    running: Build | None = None
+    waiting: Build | None = None
+    daily: bool = False      # busy with the daily update
+    days: int | None = None  # since the last full update
+
+
+@dataclasses.dataclass(frozen=True)
+class Run:
+    """What monolith update says about a run, in its progress file."""
+
+    alive: bool
+    phase: str = ""
+    step: str = ""
+    title: str = ""
+    number: int = 0
+    count: int = 0
+    progress: float = 0.0
+    failed: tuple[tuple[str, str], ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class Panel:
+    """What the top of the sidebar says."""
+
+    title: str
+    text: str
+    buttons: tuple[tuple[str, str, bool], ...] = ()  # action, label, the main one?
+    sun: float = 0.0                 # how high the sun is behind the logo
+    progress: float | None = None
+    changes: Build | None = None     # the build "What changed" is about
+
+
+def build_of(deployment: dict) -> Build:
+    reference = str(deployment.get("container-image-reference") or "")
+    image = reference.split("docker://", 1)[-1].removeprefix("ostree-unverified-registry:").split("@", 1)[0]
+    name, colon, tag = image.rpartition(":")
+    if not colon or "/" in tag:
+        name, tag = image, ""
+    # With packages layered on top, the image is the base.
+    made = deployment.get("base-timestamp") or deployment.get("timestamp")
+    built = (datetime.datetime.fromtimestamp(made, datetime.timezone.utc)
+             if isinstance(made, int) and made > 0 else None)
+    return Build(name, tag, str(deployment.get("container-image-reference-digest") or ""), built)
+
+
+def where(announcement: Announcement, status: Status | None) -> str:
+    """Whether an announcement is about something that is "here", comes after a
+    "restart" or with the "next" update; "" when this computer's build isn't known."""
+    if status is None or status.running is None or status.running.built is None:
+        return ""
+    if status.running.has(announcement):
+        return "here"
+    return "restart" if status.waiting is not None and status.waiting.has(announcement) else "next"
+
+
+def read_status(data: object, newest: frozenset[str] | None, days: int | None) -> Status:
+    """DATA is what rpm-ostree status --json says, NEWEST the digests the newest
+    build goes by (None when that couldn't be looked up)."""
+    listed = data.get("deployments") if isinstance(data, dict) else None
+    deployments = [d for d in listed if isinstance(d, dict)] if isinstance(listed, list) else []
+    booted = next((d for d in deployments if d.get("booted")), None)
+    if booted is None:
+        return Status("unknown")
+    running = build_of(booted)
+    if not running.image.startswith(IMAGES):
+        return Status("unknown")
+    # rpm-ostree lists the build that the next restart starts first.
+    waiting = None if deployments[0].get("booted") else build_of(deployments[0])
+    if busy := data.get("transaction"):
+        method = busy[0] if isinstance(busy, list) else ""
+        return Status("busy", running, waiting, daily=method == "AutomaticUpdateTrigger")
+    if waiting is not None:
+        return Status("restart", running, waiting)
+    if re.fullmatch(r"\d{8}", running.tag):
+        return Status("paused", running)
+    if newest is None or not running.digest:
+        return Status("offline", running)
+    if running.digest not in newest:
+        return Status("available", running)
+    if days is not None and days >= UPDATE_DAYS:
+        return Status("apps", running, days=days)
+    return Status("current", running)
+
+
+def sentence(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def panel_for(status: Status | None, run: Run | None = None, *, asking: bool = False,
+              ended: Run | None = None) -> Panel:
+    """What to say. RUN is an update that is running, ENDED the last one this
+    window saw end, ASKING whether the restart button was pressed."""
+    if run is not None:
+        if not run.count or not run.number:
+            return Panel("Updating", "Getting ready.", sun=0.0, progress=0.0)
+        title = "Checking firmware" if run.step == "firmware" else f"Updating {run.title}"
+        return Panel(title, f"Step {run.number} of {run.count}. You can keep working.",
+                     sun=run.progress, progress=run.progress)
+    if status is None:
+        return Panel("Checking for updates", "This takes a moment.")
+    if asking:
+        return Panel("Restart now?", "Save your work first.",
+                     (("later", "Later", False), ("reboot", "Restart", True)), sun=1.0)
+    on = f"You're on the {status.running.day} build." if status.running and status.running.day else ""
+    failed = ended.failed if ended is not None else ()
+    if status.state == "restart":
+        here, there = status.running, status.waiting
+        if (there.image, there.tag) != (here.image, here.tag):
+            text = "Your next restart switches to another build."
+        elif there.digest and there.digest == here.digest:
+            text = "A change to your system is waiting."
+        else:
+            text = f"{there.day} build downloaded." if there.day else "An update is downloaded."
+        if failed:
+            text += f" {sentence([title for title, _why in failed])} didn't update."
+        return Panel("Ready to restart", text, (("restart", "Restart to finish", True),), sun=1.0,
+                     changes=there if there.image == here.image and there.tag == "latest" else None)
+    if status.state == "busy":
+        return Panel("Updating in the background",
+                     "The daily update is running." if status.daily else "Another update is running.")
+    again = (("update", "Try again", True),)
+    if failed:
+        title, why = failed[0]
+        text = f"{title}: {why}" if len(failed) == 1 else f"{sentence([t for t, _why in failed])} didn't update."
+        return Panel("Update didn't finish", text if len(text) <= 140 else text[:139].rstrip() + "…", again)
+    if ended is not None and ended.phase != "done":
+        return Panel("Update stopped", "It ended before every step was done.", again)
+    update = (("update", "Update", True),)
+    if status.state == "paused":
+        return Panel("Updates are paused", f"You went back to the {status.running.day} build.",
+                     (("resume", "Resume updates", True),))
+    if status.state == "available":
+        return Panel("Update available", on, update)
+    if status.state == "apps":
+        return Panel("Time to update your apps", f"The last full update was {status.days} days ago.", update)
+    check = (("check", "Check again", False),)
+    if status.state == "offline":
+        return Panel("Couldn't check for updates", on, check)
+    if status.state == "current":
+        return Panel("Up to date", on, check, sun=1.0,
+                     changes=status.running if status.running.tag == "latest" else None)
+    return Panel("Update everything", "Monolith, your apps and your tools.", update)
+
+
+class Computer:
+    """Asks and tells this computer things. The slow ones run off the window's thread."""
+
+    def __init__(self):
+        self.newest = {}  # digests by image and tag, from the last look
+
+    @staticmethod
+    def output(*command, timeout=60) -> str | None:
+        try:
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=timeout, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.decode("utf-8", "replace")
+
+    def look_up(self, build: Build) -> frozenset[str] | None:
+        """The digests the newest build goes by. A tag names a list with one image
+        in it, and which of the two a computer remembers is up to its tools."""
+        raw = self.output("skopeo", "--command-timeout", "30s", "inspect", "--raw",
+                          f"docker://{build.image}:{build.tag or 'latest'}", timeout=40)
+        try:
+            listed = json.loads(raw).get("manifests") or []
+            return frozenset({"sha256:" + hashlib.sha256(raw.encode()).hexdigest(),
+                              *(entry["digest"] for entry in listed)})
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+
+    def status(self, check: bool) -> Status:
+        """CHECK looks for a newer build online; otherwise the last answer counts."""
+        try:
+            data = json.loads(self.output("rpm-ostree", "status", "--json") or "null")
+        except ValueError:
+            data = None
+        try:
+            touched = (xdg_dir("XDG_STATE_HOME", ".local/state") / LAST_UPDATE).stat().st_mtime
+            days = max(0, int((time.time() - touched) // 86400))
+        except OSError:
+            days = None
+        first = read_status(data, None, days)
+        if first.state != "offline":
+            return first
+        key = first.running.image, first.running.tag
+        if check or key not in self.newest:
+            self.newest[key] = self.look_up(first.running)
+        return read_status(data, self.newest[key], days)
+
+    def catalog(self) -> dict[str, tuple[str, str]]:
+        """Each app Monolith Software offers here: its name, id and state."""
+        rows = (line.split("\t") for line in (self.output(str(LIBEXEC / "software"), "__status") or "").splitlines())
+        return {row[1]: (row[0], row[2]) for row in rows if len(row) == 3}
+
+    @staticmethod
+    def run() -> Run | None:
+        """What the last monolith update of this login says, however it was started."""
+        folder = Path(os.environ.get("XDG_RUNTIME_DIR", "")) / "monolith-update"
+        if not folder.is_absolute():
+            return None
+        try:
+            with (folder / "lock").open() as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    alive = False
+                except BlockingIOError:
+                    alive = True
+            said = json.loads((folder / "progress.json").read_text(encoding="utf-8"))
+            return Run(alive, str(said["phase"]), str(said["step"]), str(said["title"]), int(said["number"]),
+                       int(said["count"]), min(1.0, max(0.0, float(said["progress"]))),
+                       tuple((str(title), str(why)) for title, why in said["failed"]))
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def start(command) -> subprocess.Popen | None:
+        """Start a program that goes on when the window closes."""
+        try:
+            return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            warn(f"could not start {command[0]}: {error}")
+            return None
+
+    def update(self) -> subprocess.Popen | None:
+        return self.start([str(LIBEXEC / "update")])
+
+    @staticmethod
+    def terminal() -> list[str] | None:
+        """How to run a command in this desktop's terminal and leave it open to read."""
+        if shutil.which("ghostty"):
+            return ["ghostty", "--wait-after-command=true", "-e"]
+        if shutil.which("cosmic-term"):
+            return ["cosmic-term", "-e", "bash", "-c",
+                    '"$@"; printf "\\nPress Enter to close this window."; read -r', "monolith"]
+        return None
+
+    def in_terminal(self, *command) -> bool:
+        terminal = self.terminal()
+        return terminal is not None and self.start([*terminal, *command]) is not None
+
+    def restart(self) -> bool:
+        return self.output("systemctl", "reboot") is not None
+
+    @staticmethod
+    def release_page(build: Build) -> str:
+        """The build's release notes, or the list of them all when it has none."""
+        page = f"{REPOSITORY_URL}/releases/tag/{build.built:%Y-%m-%d}" if build.built else ""
+        try:
+            request = urllib.request.Request(page, method="HEAD", headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS):
+                return page
+        except (OSError, ValueError, http.client.HTTPException):
+            return REPOSITORY_URL + "/releases"
+
+
+# --- the window ----------------------------------------------------------------------------
+
 def load_qt():
     """Load Qt for Python under either of its two names.
 
@@ -488,7 +817,7 @@ def widget_classes():
         RADIUS = 6
 
         def __init__(self, text, font, *, ink, hover_ink, fill=None, hover_fill=None,
-                     border=None, padding=(0, 0), arrow=False, focus=Color.ACCENT):
+                     border=None, padding=(0, 0), arrow=False, focus=Color.ACCENT, wide=False):
             super().__init__()
             # Show & literally instead of as a keyboard mnemonic.
             self.setText(text.replace("&", "&&"))
@@ -499,10 +828,11 @@ def widget_classes():
             self.border = border
             self.arrow = arrow
             self.focus = focus
+            self.align = Qt.AlignmentFlag.AlignCenter if wide else left
             edge = 1 if border else 0
             self.setContentsMargins(padding[0] + edge, padding[1] + edge,
                                     padding[0] + edge, padding[1] + edge)
-            self.setSizePolicy(policy.Fixed, policy.Fixed)
+            self.setSizePolicy(policy.Expanding if wide else policy.Fixed, policy.Fixed)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             # Clicks leave no focus ring; Tab still reaches the button.
             self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -544,7 +874,7 @@ def widget_classes():
                 painter.drawRoundedRect(box, self.RADIUS, self.RADIUS)
             area = QtCore.QRectF(self.contentsRect())
             painter.setPen(QtGui.QColor(self.inks[hot]))
-            painter.drawText(area, left, self.label)
+            painter.drawText(area, self.align, self.label)
             if self.arrow:
                 area.setLeft(area.left() + self.fontMetrics().horizontalAdvance(self.label)
                              + self.ARROW_GAP)
@@ -614,29 +944,76 @@ def widget_classes():
             text.setLeft(track.right() + self.GAP)
             painter.drawText(text, left, self.text())
 
-    class Pill(QtWidgets.QWidget):
-        """The NEW badge beside an announcement's date."""
+    class Mark(QtWidgets.QWidget):
+        """Monolith's logo with the sun behind it, which climbs as an update gets on."""
 
-        def __init__(self, text, font):
+        # The logo's own coordinates: what it shows, its slabs and where the sun goes.
+        VIEW = (500, 20, 890, 810)
+        OUTER = (((516.3, 90), (773.1, 300.9), (773.1, 446.8), (659.2, 353.2), (659.2, 824.5), (516.3, 824.5)),
+                 ((1373.7, 824.5), (1230.8, 824.5), (1230.8, 353.2), (1116.9, 446.8), (1116.9, 300.9), (1373.7, 90)))
+        MIDDLE = ((945, 323.8), (1058.8, 417.3), (1058.8, 824.5), (831.2, 824.5), (831.2, 417.3))
+        SUN_X, SUN_LOW, SUN_HIGH, SUN_RADIUS = 945, 640, 110, 76
+
+        def __init__(self, width):
             super().__init__()
-            self.label = text
-            self.setFont(font)
-            self.setSizePolicy(policy.Fixed, policy.Fixed)
-            self.setAccessibleName(text)
+            self.setFixedSize(width, round(width * self.VIEW[3] / self.VIEW[2]))
+            self.sun = 0.0
+            self.climb = QtCore.QVariantAnimation(self)
+            self.climb.setDuration(900)
+            self.climb.setEasingCurve(QtCore.QEasingCurve.Type.InOutQuad)
+            self.climb.valueChanged.connect(self.move_sun)
 
-        def sizeHint(self):
-            metrics = self.fontMetrics()
-            return QtCore.QSize(metrics.horizontalAdvance(self.label) + 16, metrics.height() + 4)
+        def move_sun(self, height):
+            self.sun = float(height)
+            self.update()
+
+        def set_sun(self, height, animate=True):
+            if self.climb.endValue() == height or (self.climb.endValue() is None and self.sun == height):
+                return
+            self.climb.stop()
+            self.climb.setStartValue(self.sun)
+            self.climb.setEndValue(float(height))
+            if animate:
+                self.climb.start()
+            else:
+                self.move_sun(height)
 
         def paintEvent(self, _event):
             painter = QtGui.QPainter(self)
             painter.setRenderHint(antialiasing)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QtGui.QColor(Color.PILL))
-            radius = self.height() / 2
-            painter.drawRoundedRect(QtCore.QRectF(self.rect()), radius, radius)
-            painter.setPen(QtGui.QColor(Color.ACCENT_LIGHT))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.label)
+            scale = self.width() / self.VIEW[2]
+            painter.scale(scale, scale)
+            painter.translate(-self.VIEW[0], -self.VIEW[1])
+            painter.setBrush(QtGui.QColor(Color.ACCENT))
+            painter.drawEllipse(QtCore.QPointF(self.SUN_X, self.SUN_LOW + (self.SUN_HIGH - self.SUN_LOW) * self.sun),
+                                self.SUN_RADIUS, self.SUN_RADIUS)
+            for color, shapes in ((Color.TEXT, self.OUTER), (Color.SLAB, (self.MIDDLE,))):
+                painter.setBrush(QtGui.QColor(color))
+                for shape in shapes:
+                    painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in shape]))
+
+    class Progress(QtWidgets.QWidget):
+        """A thin progress bar."""
+
+        def __init__(self):
+            super().__init__()
+            self.fraction = 0.0
+            self.setFixedHeight(3)
+            self.setAccessibleName("Update progress")
+
+        def set_fraction(self, fraction):
+            self.fraction = fraction
+            self.setAccessibleDescription(f"{fraction:.0%}")
+            self.update()
+
+        def paintEvent(self, _event):
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for color, part in ((Color.TRACK, 1.0), (Color.ACCENT, self.fraction)):
+                painter.setBrush(QtGui.QColor(color))
+                painter.drawRoundedRect(QtCore.QRectF(0, 0, self.width() * part, self.height()), 1.5, 1.5)
 
     class InfoIcon(QtWidgets.QWidget):
         """The note's ⓘ, drawn so it never depends on a font's symbol coverage."""
@@ -807,82 +1184,90 @@ def widget_classes():
         def __init__(self):
             super().__init__()
             # The design's list padding; a margin keeps it outside the items' hit area.
-            self.setViewportMargins(8, 0, 8, 8)
+            self.setViewportMargins(8, 2, 8, 8)
 
     class NewsDelegate(QtWidgets.QStyledItemDelegate):
-        """Draw an announcement: unread dot, balanced title, short date and category."""
+        """Draw an announcement: title, short date and category, and a dot while it's
+        unread. An item with GROUP set is the heading of the ones below it."""
 
-        PAD, RIGHT, DOT, DOT_TOP, DOT_GAP, LINE_GAP, ITEM_GAP, RADIUS = 12, 10, 7, 7, 10, 4, 2, 7
+        PAD, TOP, RIGHT, DOT, LINE_GAP, ITEM_GAP, RADIUS = 10, 8, 24, 7, 2, 1, 6
+        HEAD_TOP, HEAD_BOTTOM = 14, 5
         UNREAD = Qt.ItemDataRole.UserRole.value + 1
         META = Qt.ItemDataRole.UserRole.value + 2
+        GROUP = Qt.ItemDataRole.UserRole.value + 3
 
-        def __init__(self, view, title_font, meta_font):
+        def __init__(self, view, title_font, unread_font, meta_font):
             super().__init__(view)
             self.view = view
-            self.title_font = title_font
+            self.fonts = (title_font, unread_font)
             self.meta_font = meta_font
-            self.balanced = {}
 
         def text_width(self, item_width):
-            return int(item_width) - self.PAD - self.DOT - self.DOT_GAP - self.RIGHT
+            return int(item_width) - self.PAD - self.RIGHT
 
         def sizeHint(self, _option, index):
             width = self.view.viewport().width()
-            title = wrapped_box(QtGui.QFontMetrics(self.title_font), index.data(),
-                                self.text_width(width)).height()
             meta = QtGui.QFontMetrics(self.meta_font).height()
-            return QtCore.QSize(width, 2 * self.PAD + title + self.LINE_GAP + meta + self.ITEM_GAP)
+            if index.data(self.GROUP):
+                return QtCore.QSize(width, self.HEAD_TOP + meta + self.HEAD_BOTTOM)
+            # The heavier of the two fonts, so reading one never moves the others.
+            title = max(wrapped_box(QtGui.QFontMetrics(font), index.data(), self.text_width(width)).height()
+                        for font in self.fonts)
+            return QtCore.QSize(width, 2 * self.TOP + title + self.LINE_GAP + meta + self.ITEM_GAP)
 
         def paint(self, painter, option, index):
             painter.save()
             painter.setRenderHint(antialiasing)
             box = QtCore.QRectF(option.rect).adjusted(0, 0, 0, -self.ITEM_GAP)
+            meta_metrics = QtGui.QFontMetrics(self.meta_font)
+            if group := index.data(self.GROUP):
+                painter.setFont(self.meta_font)
+                painter.setPen(QtGui.QColor(Color.MUTED if group == "here" else Color.ACCENT_LIGHT))
+                painter.drawText(QtCore.QRectF(box.left() + self.PAD, box.top() + self.HEAD_TOP,
+                                               box.width() - self.PAD, meta_metrics.height()), left, index.data())
+                painter.restore()
+                return
             current = index.row() == self.view.currentRow()
             unread = bool(index.data(self.UNREAD))
-            if current:
-                painter.setPen(QtGui.QPen(QtGui.QColor(Color.RING), 1))
-                painter.setBrush(QtGui.QColor(Color.SELECTED))
-                painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
-            elif option.state & QtWidgets.QStyle.StateFlag.State_MouseOver:
+            if current or option.state & QtWidgets.QStyle.StateFlag.State_MouseOver:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QtGui.QColor(Color.HOVER))
+                painter.setBrush(QtGui.QColor(Color.SELECTED if current else Color.HOVER))
                 painter.drawRoundedRect(box, self.RADIUS, self.RADIUS)
-            top = box.top() + self.PAD
+            title_font = self.fonts[unread]
+            metrics = QtGui.QFontMetrics(title_font)
+            top, width = box.top() + self.TOP, self.text_width(box.width())
+            title_height = wrapped_box(metrics, index.data(), width).height()
             if unread:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QtGui.QColor(Color.ACCENT))
-                painter.drawEllipse(QtCore.QRectF(box.left() + self.PAD, top + self.DOT_TOP,
+                line = metrics.height()
+                painter.drawEllipse(QtCore.QRectF(box.right() - self.PAD - self.DOT, top + (line - self.DOT) / 2,
                                                   self.DOT, self.DOT))
-            text_left = box.left() + self.PAD + self.DOT + self.DOT_GAP
-            width = self.text_width(box.width())
-            title = index.data()
-            metrics = QtGui.QFontMetrics(self.title_font)
-            title_height = wrapped_box(metrics, title, width).height()
-            if (title, width) not in self.balanced:
-                self.balanced[title, width] = balanced_width(metrics, title, width)
-            painter.setFont(self.title_font)
+            painter.setFont(title_font)
             painter.setPen(QtGui.QColor(Color.TEXT if unread or current else Color.TERTIARY))
-            painter.drawText(QtCore.QRectF(text_left, top, self.balanced[title, width], title_height),
-                             wrapped, title)
-            metrics = QtGui.QFontMetrics(self.meta_font)
-            meta = metrics.elidedText(index.data(self.META), Qt.TextElideMode.ElideRight, width)
+            painter.drawText(QtCore.QRectF(box.left() + self.PAD, top, width, title_height), wrapped, index.data())
+            meta = meta_metrics.elidedText(index.data(self.META), Qt.TextElideMode.ElideRight, width)
             painter.setFont(self.meta_font)
             painter.setPen(QtGui.QColor(Color.MUTED))
-            painter.drawText(QtCore.QRectF(text_left, top + title_height + self.LINE_GAP, width,
-                                           metrics.height()), left, meta)
+            painter.drawText(QtCore.QRectF(box.left() + self.PAD, top + title_height + self.LINE_GAP, width,
+                                           meta_metrics.height()), left, meta)
             painter.restore()
 
     class Bridge(QtCore.QObject):
         finished = qt.Signal(object)
 
-    return types.SimpleNamespace(TextButton=TextButton, LoginSwitch=LoginSwitch, Pill=Pill,
+    return types.SimpleNamespace(TextButton=TextButton, LoginSwitch=LoginSwitch, Mark=Mark, Progress=Progress,
                                  InfoIcon=InfoIcon, Heading=Heading, Body=Body,
                                  FlowLayout=FlowLayout, NewsList=NewsList,
                                  NewsDelegate=NewsDelegate, Bridge=Bridge)
 
 
-def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool) -> int:
-    """Show announcements; closing the window dismisses every announcement it lists."""
+def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool, computer=None) -> int:
+    """Show announcements; closing the window dismisses every announcement it lists.
+
+    COMPUTER answers for this computer's updates and apps. Without one the window
+    has announcements only.
+    """
     # Qt loads only when there is something to show, keeping quiet logins cheap.
     qt = load_qt()
     QtCore, QtGui, QtNetwork, QtWidgets = qt.QtCore, qt.QtGui, qt.QtNetwork, qt.QtWidgets
@@ -972,12 +1357,17 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
     window.resize(900, 640)
     window.setMinimumSize(720, 480)
     window.setStyleSheet(STYLESHEET)
-    layout = QtWidgets.QVBoxLayout(window)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(0)
-    panes = QtWidgets.QHBoxLayout()
+    panes = QtWidgets.QHBoxLayout(window)
+    panes.setContentsMargins(0, 0, 0, 0)
     panes.setSpacing(0)
-    layout.addLayout(panes, 1)
+
+    def push_button(text, main, wide=False):
+        colors = (dict(ink=Color.ON_ACCENT, hover_ink=Color.ON_ACCENT, fill=Color.ACCENT,
+                       hover_fill=Color.ACCENT_LIGHT, border=Color.ACCENT, focus=Color.TEXT) if main
+                  else dict(ink=Color.TEXT, hover_ink=Color.WHITE, hover_fill=Color.SELECTED,
+                            border=Color.SWITCH_OFF))
+        return themed(ui.TextButton(text, font(13, weight.DemiBold if main else weight.Normal),
+                                    padding=(14, 6), wide=wide, **colors))
 
     sidebar = themed(QtWidgets.QFrame())
     sidebar.setObjectName("sidebar")
@@ -987,18 +1377,40 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
     side.setSpacing(0)
     panes.addWidget(sidebar)
 
-    header = QtWidgets.QHBoxLayout()
-    header.setContentsMargins(18, 20, 18, 14)
-    heading_font = font(20, weight.Bold, spacing=-0.3)
-    header.addWidget(label("News", heading_font, Color.TEXT), 0, Qt.AlignmentFlag.AlignBottom)
-    header.addStretch()
-    mark_all = themed(ui.TextButton("Mark all read", small_font, ink=Color.MUTED,
-                                    hover_ink=Color.TEXT))
-    # Raise the smaller text onto the heading's baseline.
-    mark_all.setContentsMargins(0, 0, 0, QtGui.QFontMetrics(heading_font).descent()
-                                - QtGui.QFontMetrics(small_font).descent())
-    header.addWidget(mark_all, 0, Qt.AlignmentFlag.AlignBottom)
-    side.addLayout(header)
+    # This computer: what its updates are up to, and the button for them.
+    panel = themed(QtWidgets.QFrame())
+    panel.setObjectName("computer")
+    panel_layout = QtWidgets.QVBoxLayout(panel)
+    panel_layout.setContentsMargins(18, 16, 18, 16)
+    panel_layout.setSpacing(12)
+    panel_head = QtWidgets.QHBoxLayout()
+    panel_head.setSpacing(13)
+    mark = themed(ui.Mark(46))
+    panel_head.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+    panel_words = QtWidgets.QVBoxLayout()
+    panel_words.setSpacing(2)
+    panel_title = label("", font(16, weight.DemiBold), Color.TEXT, wrap=True)
+    panel_title.setObjectName("panelTitle")
+    panel_text = label("", button_font, Color.TERTIARY, wrap=True)
+    panel_text.setObjectName("panelText")
+    link_font = font(12)
+    link_font.setUnderline(True)
+    changes = themed(ui.TextButton("What changed", link_font, ink=Color.TERTIARY, hover_ink=Color.WHITE))
+    panel_words.addWidget(panel_title)
+    panel_words.addWidget(panel_text)
+    # Aligned, or the link's fixed width would be the most the words may take.
+    panel_words.addWidget(changes, 0, Qt.AlignmentFlag.AlignLeft)
+    panel_head.addLayout(panel_words, 1)
+    panel_layout.addLayout(panel_head)
+    progress = themed(ui.Progress())
+    panel_layout.addWidget(progress)
+    panel_actions = themed(QtWidgets.QWidget())
+    actions_row = QtWidgets.QHBoxLayout(panel_actions)
+    actions_row.setContentsMargins(0, 0, 0, 0)
+    actions_row.setSpacing(8)
+    panel_layout.addWidget(panel_actions)
+    panel.setVisible(computer is not None)
+    side.addWidget(panel)
 
     news_list = themed(ui.NewsList(), Window=Color.SIDEBAR, Base=Color.SIDEBAR)
     news_list.setAccessibleName("Announcements")
@@ -1009,21 +1421,44 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
     news_list.setMouseTracking(True)
     news_list.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover)
     news_list.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
-    delegate = ui.NewsDelegate(news_list, font(14, weight.DemiBold), small_font)
+    delegate = ui.NewsDelegate(news_list, font(14), font(14, weight.DemiBold), small_font)
     news_list.setItemDelegate(delegate)
     side.addWidget(news_list, 1)
 
-    older_bar = themed(QtWidgets.QFrame())
-    older_bar.setObjectName("olderBar")
-    older_layout = QtWidgets.QVBoxLayout(older_bar)
-    older_layout.setContentsMargins(0, 0, 0, 0)
-    older = themed(ui.TextButton("Older announcements on GitHub →", small_font, ink=Color.MUTED,
-                                 hover_ink=Color.TEXT, padding=(18, 12)))
-    older.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                        QtWidgets.QSizePolicy.Policy.Fixed)
-    older.clicked.connect(lambda: open_url(HISTORY_URL))
-    older_layout.addWidget(older)
-    side.addWidget(older_bar)
+    foot = themed(QtWidgets.QFrame())
+    foot.setObjectName("sideFoot")
+    bar = QtWidgets.QHBoxLayout(foot)
+    bar.setContentsMargins(16, 8, 8, 8)
+    login = themed(ui.LoginSwitch("Show at login", button_font, login_check_enabled()))
+
+    def toggle_login(checked):
+        try:
+            set_login_check(checked)
+        except OSError as error:
+            warn(f"could not change the login check: {error}")
+            login.blockSignals(True)
+            login.setChecked(not checked)
+            login.blockSignals(False)
+
+    login.toggled.connect(toggle_login)
+    bar.addWidget(login)
+    bar.addStretch()
+    more = themed(ui.TextButton("More", button_font, ink=Color.TERTIARY, hover_ink=Color.TEXT,
+                                hover_fill=Color.HOVER, padding=(10, 6)))
+    menu = themed(QtWidgets.QMenu(window))
+    menu.setFont(button_font)
+    mark_all = menu.addAction("Mark all read")
+    for text, url in MENU_LINKS:
+        menu.addAction(text).triggered.connect(lambda _checked=False, url=url: open_url(url))
+
+    def open_menu():
+        # Above the button, which sits at the bottom of the window.
+        corner = more.mapToGlobal(QtCore.QPoint(0, 0))
+        menu.popup(corner - QtCore.QPoint(0, menu.sizeHint().height() + 4))
+
+    more.clicked.connect(open_menu)
+    bar.addWidget(more)
+    side.addWidget(foot)
 
     def note(text):
         frame = themed(QtWidgets.QFrame())
@@ -1043,9 +1478,9 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
     reading.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     page = themed(QtWidgets.QWidget())
     page_layout = QtWidgets.QHBoxLayout(page)
-    page_layout.setContentsMargins(36, 28, 36, 32)
+    page_layout.setContentsMargins(40, 30, 40, 34)
     column = themed(QtWidgets.QWidget())
-    column.setMaximumWidth(600)
+    column.setMaximumWidth(560)
     page_layout.addWidget(column, 1)
     page_layout.addStretch(0)
     column_layout = QtWidgets.QVBoxLayout(column)
@@ -1057,40 +1492,6 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
     reading.setWidget(page)
     panes.addWidget(reading, 1)
 
-    footer = themed(QtWidgets.QFrame())
-    footer.setObjectName("footerBar")
-    bar = QtWidgets.QHBoxLayout(footer)
-    bar.setContentsMargins(18, 12, 14, 12)
-    bar.setSpacing(16)
-    login = themed(ui.LoginSwitch("Show at login", button_font, login_check_enabled()))
-
-    def toggle_login(checked):
-        try:
-            set_login_check(checked)
-        except OSError as error:
-            warn(f"could not change the login check: {error}")
-            login.blockSignals(True)
-            login.setChecked(not checked)
-            login.blockSignals(False)
-
-    login.toggled.connect(toggle_login)
-    bar.addWidget(login)
-    bar.addStretch()
-    footer_links = QtWidgets.QHBoxLayout()
-    footer_links.setSpacing(4)
-    for text, url in FOOTER_LINKS:
-        button = themed(ui.TextButton(text, button_font, ink=Color.SECONDARY, hover_ink=Color.TEXT,
-                                      hover_fill=Color.SELECTED, padding=(10, 7)))
-        button.clicked.connect(lambda _checked=False, url=url: open_url(url))
-        footer_links.addWidget(button)
-    bar.addLayout(footer_links)
-    done = themed(ui.TextButton("Done", font(13, weight.DemiBold), ink=Color.ON_ACCENT,
-                                hover_ink=Color.ON_ACCENT, fill=Color.ACCENT,
-                                hover_fill=Color.ACCENT_LIGHT, padding=(18, 8), focus=Color.TEXT))
-    done.setObjectName("doneButton")
-    done.clicked.connect(window.close)
-    bar.addWidget(done)
-    layout.addWidget(footer)
     QtGui.QShortcut(QtGui.QKeySequence(Qt.Key.Key_Escape), window).activated.connect(window.close)
 
     def short_date(day):
@@ -1104,6 +1505,8 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
     def body(markdown):
         document = QtGui.QTextDocument()
         document.setDefaultFont(body_font)
+        lead_size = QtGui.QTextCharFormat()
+        lead_size.setProperty(QtGui.QTextFormat.Property.FontPixelSize.value, 17)
         document.setDocumentMargin(0)
         # Qt's Markdown importer shows raw HTML as text instead of rendering it.
         document.setMarkdown(markdown, QtGui.QTextDocument.MarkdownFeature.MarkdownDialectGitHub
@@ -1130,12 +1533,16 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
             cursor.setPosition(block.position())
             cursor.setBlockFormat(block_format)
             spans = []
+            # The opening paragraph is a little larger.
+            lead = block == document.begin() and lists[0] is None and following.isValid()
             fragments = block.begin()
             while not fragments.atEnd():
                 fragment = fragments.fragment()
                 spans.append((fragment.position(), fragment.length(), fragment.charFormat()))
                 fragments += 1
             for position, length, char_format in spans:
+                if lead and not char_format.fontFixedPitch():
+                    restyle(position, position + length, lead_size)
                 change = QtGui.QTextCharFormat()
                 if char_format.isAnchor():
                     has_links = True
@@ -1176,30 +1583,43 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
         head.setSpacing(10)
         meta = QtWidgets.QHBoxLayout()
         meta.setSpacing(10)
-        if announcement.id not in state.dismissed:
-            meta.addWidget(themed(ui.Pill("NEW", font(11, weight.DemiBold, spacing=0.3))))
         meta.addWidget(label(long_date(announcement.date), small_font, Color.MUTED))
         if announcement.category:
             meta.addWidget(label("·", small_font, Color.MUTED))
             meta.addWidget(label(announcement.category, small_font, Color.MUTED))
         meta.addStretch()
         head.addLayout(meta)
-        head.addWidget(themed(ui.Heading(announcement.title, font(26, weight.Bold, spacing=-0.4),
+        head.addWidget(themed(ui.Heading(announcement.title, font(28, weight.DemiBold, spacing=-0.5),
                                          Color.TEXT)))
         box.addLayout(head)
         if announcement.install_path:
             strip = themed(QtWidgets.QFrame())
             strip.setObjectName("getIt")
             row = QtWidgets.QHBoxLayout(strip)
-            row.setContentsMargins(14, 12, 14, 12)
+            row.setContentsMargins(14, 12, 12, 12)
             row.setSpacing(12)
-            row.addWidget(label("Get it", small_font, Color.MUTED))
-            arrow = f' <span style="color:{Color.FAINT}">→</span> '
-            steps = arrow.join(html.escape(step) for step in announcement.install_path)
-            row.addWidget(label(steps, code_font, Color.TEXT, wrap=True, rich=True), 1)
+            app_name = announcement.install_path[-1]
+            if app_name in catalog:
+                app_id, app_state = catalog[app_name]
+                words = QtWidgets.QVBoxLayout()
+                words.setSpacing(1)
+                words.addWidget(label(app_name, font(14, weight.DemiBold), Color.TEXT, wrap=True))
+                said = "Installed" if app_state == "external" else app_state.capitalize()
+                words.addWidget(label(said, small_font, Color.TERTIARY))
+                row.addLayout(words, 1)
+                if app_state == "not installed" and computer.terminal():
+                    install = push_button("Install", True)
+                    install.clicked.connect(lambda: run_in_terminal(str(LIBEXEC / "software"), "install", app_id))
+                    row.addWidget(install)
+            else:
+                row.addWidget(label("Get it", small_font, Color.MUTED))
+                arrow = f' <span style="color:{Color.FAINT}">→</span> '
+                steps = arrow.join(html.escape(step) for step in announcement.install_path)
+                row.addWidget(label(steps, code_font, Color.TEXT, wrap=True, rich=True), 1)
             box.addWidget(strip)
         box.addWidget(body(announcement.body))
-        if announcement.note:
+        # The list says which announcements come with an update.
+        if announcement.note and not (where(announcement, status) and UPDATE_HINT.search(announcement.note)):
             box.addWidget(note(announcement.note))
         if announcement.links:
             buttons = ui.FlowLayout(8)
@@ -1212,11 +1632,20 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
             box.addLayout(buttons)
         return widget
 
-    listed = []
+    listed = []  # what each row of the list shows; None for a heading
     shown = set()
+    status = None   # where this computer stands, once it's known
+    catalog = {}    # the apps Monolith Software offers here
+    showing = None  # the feed in the list
+    running = None  # the update that is running
+    ended = None    # the last one that ended while the window was open
+    started = None  # the update this window has just started
+    asking = False  # "Restart now?" is up
+    away = False    # a terminal was opened, so look again on coming back
     read = set(state.read)
     chosen = None  # The user's pick survives a refresh; otherwise show the newest.
     article = None
+    opened = None  # the id of the announcement in the reading pane
 
     def show(widget):
         nonlocal article
@@ -1229,6 +1658,8 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
 
     def update_unread():
         for row, announcement in enumerate(listed):
+            if announcement is None:
+                continue
             item = news_list.item(row)
             unread = announcement.id not in read
             item.setData(delegate.UNREAD, unread)
@@ -1236,41 +1667,76 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
             item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, description)
 
     def open_row(row):
+        nonlocal opened
         announcement = listed[row]
+        opened = announcement.id
         read.add(announcement.id)
         update_unread()
         show(build_article(announcement))
 
     def selected(row):
         nonlocal chosen
-        if 0 <= row < len(listed):
+        if 0 <= row < len(listed) and listed[row] is not None:
             chosen = listed[row].id
             open_row(row)
 
     def mark_all_read():
-        read.update(announcement.id for announcement in listed)
+        read.update(shown)
         update_unread()
 
-    def render(feed, checking=False):
-        nonlocal listed
-        listed = list(feed.announcements)
-        ids = [announcement.id for announcement in listed]
-        row = ids.index(chosen) if chosen in ids else 0
+    def headed(announcements):
+        """The rows of the list: what comes with an update first, under headings."""
+        groups = {"next": "In your next update", "restart": "After you restart", "here": "On this computer"}
+        places = [where(announcement, status) for announcement in announcements]
+        if "" in places:
+            return [(announcement, None, "") for announcement in announcements]
+        rows = []
+        for place, heading in groups.items():
+            members = [a for a, found in zip(announcements, places) if found == place]
+            if members:
+                rows += [(None, heading, place), *((a, None, place) for a in members)]
+        return rows
+
+    def render(feed, checking=False, reopen=True):
+        """Fill the list. REOPEN also shows the chosen announcement from its top."""
+        nonlocal listed, showing
+        showing = feed
+        rows = headed(feed.announcements)
+        listed = [announcement for announcement, _heading, _place in rows]
+        ids = [announcement.id for announcement in feed.announcements]
+        wanted = chosen if chosen in ids else ids[0] if ids else None
+        if not reopen and opened in ids:
+            wanted = opened
+        row = next((n for n, announcement in enumerate(listed)
+                    if announcement is not None and announcement.id == wanted), -1)
         # Qt makes a row current while items arrive; fill the list silently so only
         # the user's own picks count as choices.
+        scrolled = news_list.verticalScrollBar().value()
         news_list.blockSignals(True)
         news_list.clear()
-        for announcement in listed:
-            item = QtWidgets.QListWidgetItem(announcement.title)
-            category = f" · {announcement.category}" if announcement.category else ""
-            item.setData(delegate.META, short_date(announcement.date) + category)
+        for announcement, heading, place in rows:
+            if announcement is None:
+                item = QtWidgets.QListWidgetItem(heading)
+                item.setData(delegate.GROUP, place)
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+            else:
+                item = QtWidgets.QListWidgetItem(announcement.title)
+                category = f" · {announcement.category}" if announcement.category else ""
+                item.setData(delegate.META, short_date(announcement.date) + category)
             news_list.addItem(item)
-        if listed:
+        if row >= 0:
             news_list.setCurrentRow(row)
         news_list.blockSignals(False)
+        if row == 1 and listed[0] is None:
+            news_list.scrollToTop()  # Keep the first heading in view.
+        if not reopen:
+            news_list.doItemsLayout()
+            news_list.verticalScrollBar().setValue(scrolled)
         status_note.setVisible(bool(listed) and feed.source == "cache" and not checking)
-        if listed:
+        if listed and (reopen or opened not in ids):
             open_row(row)
+        elif listed:
+            update_unread()
         else:
             empty = (STATUS_CHECKING if checking
                      else STATUS_UNAVAILABLE if feed.source == "none" else STATUS_EMPTY)
@@ -1279,8 +1745,161 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
         shown.update(ids)
 
     news_list.currentRowChanged.connect(selected)
-    mark_all.clicked.connect(mark_all_read)
+    mark_all.triggered.connect(mark_all_read)
+
+    # Answers come back to the window's thread. A daemon thread lets closing the
+    # window end the program while a slow one is still out.
+    bridge = ui.Bridge()
+    over = False  # the window is gone, whatever still wants to use it
+
+    def later(milliseconds, use):
+        QtCore.QTimer.singleShot(milliseconds, lambda: None if over else use())
+
+    def deliver(answer):
+        use, value = answer
+        # One that arrives as the window closes must not change what it dismisses.
+        if not over and window.isVisible():
+            use(value)
+
+    bridge.finished.connect(deliver, Qt.ConnectionType.QueuedConnection)
+
+    def ask(question, use):
+        def work():
+            try:
+                value = question()
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                warn(f"{type(error).__name__}: {error}")
+                value = None
+            bridge.finished.emit((use, value))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    panel_said = None
+    again = QtCore.QTimer(window)  # looks again while rpm-ostree is busy
+    again.setSingleShot(True)
+    again.timeout.connect(lambda: look(False))
+
+    def update_panel():
+        """Say what this computer is up to. The buttons are only made again when
+        they change, so one that has the keyboard keeps it."""
+        nonlocal panel_said
+        run = running or started and Run(True)
+        said = panel_for(status, run or None, asking=asking, ended=ended)
+        mark.set_sun(said.sun, animate=window.isVisible())
+        progress.setVisible(said.progress is not None)
+        progress.set_fraction(said.progress or 0.0)
+        panel_title.setText(said.title)
+        panel_text.setText(said.text)
+        panel_text.setVisible(bool(said.text))
+        changes.setVisible(said.changes is not None)
+        if panel_said is None or panel_said.buttons != said.buttons:
+            focused = panel_actions.isAncestorOf(app.focusWidget()) if app.focusWidget() else False
+            while actions_row.count():
+                old = actions_row.takeAt(0).widget()
+                old.hide()
+                old.deleteLater()
+            for action, text, main in said.buttons:
+                button = push_button(text, main, wide=True)
+                button.clicked.connect(lambda _checked=False, action=action: act(action))
+                actions_row.addWidget(button)
+                if focused and main:
+                    button.setFocus()
+            panel_actions.setVisible(bool(said.buttons))
+        panel_said = said
+
+    def look(check):
+        ask(lambda: computer.status(check), know_status)
+
+    def know_status(found):
+        nonlocal status, running
+        before = status
+        status = found or Status("unknown")
+        if running is not None and not running.alive:
+            running = None
+        update_panel()
+        places = [[where(a, known) for a in showing.announcements] for known in (before, status)]
+        if places[0] != places[1]:
+            render(showing, reopen=False)
+            # Its note may say to update first, which the list has just answered.
+            reopen_article()
+        if status.state == "busy":
+            again.start(BUSY_SECONDS * 1000)
+
+    def know_catalog(found):
+        nonlocal catalog
+        if found is not None and found != catalog:
+            catalog = found
+            reopen_article()
+
+    def reopen_article():
+        """Draw the open announcement again and leave it scrolled where it was."""
+        announcement = next((a for a in showing.announcements if a.id == opened), None)
+        if announcement is not None:
+            scrolled = reading.verticalScrollBar().value()
+            show(build_article(announcement))
+            later(0, lambda: reading.verticalScrollBar().setValue(scrolled))
+
+    def follow():
+        """Look at the progress file, whoever started the update."""
+        nonlocal running, started, ended
+        found = computer.run()
+        if found is not None and found.alive:
+            running, started, ended = found, None, None
+            update_panel()
+        elif running is not None and running.alive:
+            # Just ended. Its last words stay up until the new status is in.
+            running = dataclasses.replace(running, alive=False)
+            ended = found
+            look(True)
+            ask(computer.catalog, know_catalog)
+        elif started is not None and started.poll() is not None:
+            # It ended before it said anything.
+            started, ended = None, found or Run(False)
+            look(True)
+
+    def act(action):
+        nonlocal asking, ended, started, status
+        if action == "update":
+            ended, started = None, computer.update()
+            if started is None:
+                ended = Run(False)
+        elif action == "check":
+            status = ended = None
+            look(True)
+        elif action == "resume":
+            run_in_terminal("/usr/bin/monolith", "rollback", "latest")
+        elif action in ("restart", "later"):
+            asking = action == "restart"
+        elif action == "reboot":
+            asking = False
+            ask(computer.restart, lambda _done: None)
+        update_panel()
+
+    def run_in_terminal(*command):
+        nonlocal away
+        away = computer.in_terminal(*command)
+
+    def came_back(focused):
+        nonlocal away
+        if focused is not None and away:
+            away = False
+            look(False)
+            ask(computer.catalog, know_catalog)
+            # What was started there can still be going.
+            later(BUSY_SECONDS * 1000, stay_curious)
+
+    def stay_curious():
+        nonlocal away
+        away = window.isVisible()
+
+    changes.clicked.connect(lambda: ask(lambda build=panel_said.changes: computer.release_page(build), open_url))
     render(result, checking=refresh)
+    if computer is not None:
+        update_panel()
+        app.focusWindowChanged.connect(came_back)
+        timer = QtCore.QTimer(window)
+        timer.timeout.connect(follow)
+        timer.start(FOLLOW_MILLISECONDS)
 
     if server_name is not None:
         QtNetwork.QLocalServer.removeServer(server_name)
@@ -1298,20 +1917,15 @@ def run_gui(result: FeedResult, state: NewsState, *, refresh: bool, record: bool
             warn(f"could not listen on {server_name}: {server.errorString()}")
 
     if refresh:
-        def refreshed(feed):
-            # A download finishing as the window closes must not change what it dismisses.
-            if window.isVisible():
-                render(feed)
-
-        # Render on the GUI thread. The daemon thread lets closing the window exit
-        # during a slow download.
-        bridge = ui.Bridge()
-        bridge.finished.connect(refreshed, Qt.ConnectionType.QueuedConnection)
-        threading.Thread(target=lambda: bridge.finished.emit(refresh_feed(1)), daemon=True).start()
+        ask(lambda: refresh_feed(1), lambda feed: render(feed or result))
+    if computer is not None:
+        look(True)
+        ask(computer.catalog, know_catalog)
 
     window.show()
     news_list.setFocus()
     code = app.exec()
+    over = True
     if record and shown:
         try:
             save_state(shown, read)
@@ -1339,7 +1953,8 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             warn(problem)
         return run_gui(FeedResult(tuple(announcements), "network"),
-                       NewsState(frozenset(), frozenset()), refresh=False, record=False)
+                       NewsState(frozenset(), frozenset()), refresh=False, record=False,
+                       computer=Computer())
 
     if args.autostart:
         # Also covers a user manager that has not rerun the autostart generator.
@@ -1349,11 +1964,11 @@ def main(argv: list[str] | None = None) -> int:
         state = load_state()
         if not unseen(result.announcements, state.dismissed):
             return 0
-        return run_gui(result, state, refresh=False, record=True)
+        return run_gui(result, state, refresh=False, record=True, computer=Computer())
 
     cached = load_cached_feed()
     initial = FeedResult(tuple(cached), "cache") if cached is not None else FeedResult((), "none")
-    return run_gui(initial, load_state(), refresh=True, record=True)
+    return run_gui(initial, load_state(), refresh=True, record=True, computer=Computer())
 
 
 if __name__ == "__main__":

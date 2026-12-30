@@ -13,7 +13,8 @@ the Linux console get plain lines, and MONOLITH_MOTION=0 keeps the picture
 still. COSMIC Terminal leaves gaps between block characters, so there the
 picture is built from whole cells (MONOLITH_SOLID=1 or 0 for any terminal).
 A run that gets through every step is recorded for the login reminder,
-`monolith status` and the greeting.
+`monolith status` and the greeting. While it runs, how far it is stands in a
+file that Monolith News shows in its window (Follow).
 
 Tests point these at stand-ins: MONOLITH_OS_RELEASE, MONOLITH_LOGOS,
 MONOLITH_OSTREE_BOOTED, MONOLITH_STAGED, MONOLITH_DELTA_REPORT, MONOLITH_PROC,
@@ -24,6 +25,7 @@ import ast
 import codecs
 import configparser
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -65,6 +67,9 @@ CONFIG = CONFIG_HOME / "monolith/update.toml"
 LOG_DIR = STATE_HOME / "monolith/update"
 # The login reminder, `monolith status` and the greeting read this file's time.
 RECORD = STATE_HOME / "monolith/update-reminder/last-update"
+# How far a run is, for Monolith News. Gone after a restart, like the run.
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or ""
+FOLLOW_DIR = Path(RUNTIME) / "monolith-update" if os.path.isabs(RUNTIME) else None
 CATALOG_STATE = STATE_HOME / "monolith/software"
 FLATPAK_USER = Path(os.environ.get("FLATPAK_USER_DIR") or DATA_HOME / "flatpak")
 FLATPAK_SYSTEM = Path(os.environ.get("FLATPAK_SYSTEM_DIR") or "/var/lib/flatpak")
@@ -676,6 +681,7 @@ class Session:
         self.waiting = ""      # how long an update has waited for one, for when no step says so
         self.started = time.monotonic()
         self.ended = None
+        self.follow = None     # tells Monolith News how far the run is
         info = os_release()
         self.subtitle = (" " + SYM["dot"] + " ").join(
             v for v in (info.get("VARIANT"), info.get("OSTREE_VERSION")) if v) or info.get("PRETTY_NAME", "")
@@ -683,6 +689,8 @@ class Session:
     def tick(self):
         if self.ui:
             self.ui.tick()
+        if self.follow:
+            self.follow.tell()
 
     @staticmethod
     def which(name):
@@ -2441,6 +2449,51 @@ class Lines:
             self.say(f"{p.dim}What went wrong is in {s.log.path}{p.reset}")
 
 
+class Follow:
+    """How far the run is, in a file that Monolith News reads.
+
+    The run holds a lock while it lasts, so a file left behind by one that was
+    killed isn't taken for a run still going. Nothing here may stop an update.
+    """
+
+    def __init__(self, session):
+        self.session, self.lock, self.last, self.said = session, None, 0.0, None
+        if FOLLOW_DIR:
+            try:
+                FOLLOW_DIR.mkdir(mode=0o700, exist_ok=True)
+                self.lock = open(FOLLOW_DIR / "lock", "a")
+                fcntl.flock(self.lock, fcntl.LOCK_SH)
+            except OSError:
+                self.lock = None
+
+    def tell(self, force=False):
+        now = time.monotonic()
+        if not self.lock or (not force and now - self.last < 0.5):
+            return
+        self.last, s = now, self.session
+        failed = [[step.title, step.result.text] for step in s.found if step.result and step.result.kind == FAIL]
+        said = {"version": 1, "pid": os.getpid(), "phase": s.phase, "count": len(s.found),
+                "number": s.found.index(s.step) + 1 if s.step in s.found else 0,
+                "step": s.step.id if s.step else "", "title": s.step.title if s.step else "",
+                "progress": round(s.progress(now), 3), "failed": failed,
+                "stopped": bool(s.stop or s.abort)}
+        if said == self.said:
+            return
+        try:
+            new = FOLLOW_DIR / "progress.json.new"
+            new.write_text(json.dumps(said), encoding="utf-8")
+            os.replace(new, FOLLOW_DIR / "progress.json")
+            self.said = said
+        except OSError:
+            pass
+
+    def close(self):
+        if self.lock:
+            self.tell(force=True)
+            self.lock.close()
+            self.lock = None
+
+
 def ask_restart(version, paint, margin=""):
     """MARGIN lines the question up with the summary above it."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -2538,6 +2591,7 @@ def main(argv):
     cols, rows = terminal_size()
     ui = Screen(look, paint, session) if look.live and cols >= 30 and rows >= 9 else Lines(look, paint, session)
     session.ui = ui
+    session.follow = Follow(session)
     log.write(f"monolith update, {time.strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
 
     def interrupted(_signum, _frame):
@@ -2596,6 +2650,7 @@ def main(argv):
             log.write(f"\n== {step.title} ==\n")
             session.step, step.state, step.started = step, "running", time.monotonic()
             ui.begin(step)
+            session.follow.tell(force=True)
             aborted_before = session.abort
             try:
                 result = step.run(session)
@@ -2617,6 +2672,7 @@ def main(argv):
         ui.finish()
     finally:
         ui.close()
+        session.follow.close()
         log.close()
 
     finished = not (session.stop or session.abort or session.signal)
