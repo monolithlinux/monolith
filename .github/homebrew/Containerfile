@@ -1,0 +1,36 @@
+# The Homebrew archive the image carries, made with Homebrew's own installer.
+# homebrew-archive.yml builds and publishes this; recipes/common.yml copies
+# homebrew.tar.zst out of it.
+FROM quay.io/fedora/fedora:45 AS build
+RUN dnf5 -y install curl file git procps-ng util-linux zstd
+# The installer runs as root only in a container, which this file tells it.
+RUN touch /.dockerenv \
+ && curl --fail --silent --show-error --location --retry 3 --output /tmp/install.sh \
+      https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh \
+ && env -i PATH=/usr/bin:/usr/sbin HOME=/root NONINTERACTIVE=1 bash /tmp/install.sh
+# Most of the size is Homebrew's git history, which `brew update` needs whole.
+# Packing it again takes the archive from 172 MB to about 100 and loses nothing.
+RUN set -eux; \
+    cd /home/linuxbrew/.linuxbrew; \
+    git -C Homebrew repack -a -d -f -q --depth=50 --window=250; \
+    git -C Homebrew fsck --connectivity-only; \
+    test "$(git -C Homebrew rev-parse --is-shallow-repository)" = false; \
+    test -z "$(git -C Homebrew status --porcelain)"; \
+    tar --sort=name --owner=0 --group=0 --numeric-owner -cf - /home/linuxbrew/.linuxbrew \
+      | zstd -19 -T0 -q -o /homebrew.tar.zst
+# Unpack it as a computer does, and start it and its Ruby as an ordinary user.
+RUN set -eux; \
+    rm -rf /home/linuxbrew/.linuxbrew; \
+    tar --zstd -xf /homebrew.tar.zst -C /; \
+    chown -hR 1000:1000 /home/linuxbrew/.linuxbrew; \
+    cd /; \
+    for program in bin/brew Homebrew/Library/Homebrew/vendor/portable-ruby/current/bin/ruby; do \
+      setpriv --reuid=1000 --regid=1000 --clear-groups \
+        env -i PATH=/usr/bin HOME=/tmp "/home/linuxbrew/.linuxbrew/$program" --version; \
+    done; \
+    ls -l /homebrew.tar.zst
+
+FROM scratch
+LABEL org.opencontainers.image.source=https://github.com/monolithlinux/monolith
+LABEL org.opencontainers.image.description="Homebrew, packed for Monolith's images"
+COPY --from=build /homebrew.tar.zst /homebrew.tar.zst

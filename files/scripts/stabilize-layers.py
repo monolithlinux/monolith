@@ -55,6 +55,8 @@ COMPONENTS = (
     # Rebuilt by every build because they record folder timestamps; on their
     # own, their changes no longer pull other files' layers along.
     ("/usr/lib/fontconfig/cache", b"fontconfig-cache", b"daily"),
+    # Homebrew, 102 MB that only change when common.yml names another build of it.
+    ("/usr/share/monolith/homebrew.tar.zst*", b"homebrew", b"yearly"),
     # COSMIC's themes and wallpapers, 60 MB that only change when
     # install-cosmic-theme-bundles.sh gets a new commit.
     ("/usr/share/backgrounds/cosmic/seth-*", b"cosmic-theme-bundles", b"quarterly"),

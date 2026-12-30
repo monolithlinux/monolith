@@ -1,0 +1,16 @@
+[Unit]
+Description=Set up Homebrew
+Documentation=https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#homebrew
+# Unpacks the image's copy the first time and changes nothing after that.
+# Not on the live ISO, where /home is in memory.
+ConditionPathExists=/run/ostree-booted
+ConditionKernelCommandLine=!rd.live.image
+RequiresMountsFor=/home /var/lib
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/monolith/homebrew-setup
+
+[Install]
+WantedBy=multi-user.target

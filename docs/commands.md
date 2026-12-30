@@ -37,7 +37,7 @@ takes effect the next time you restart.
 
 `monolith update`, or just `update` or `upgrade`, updates everything else too:
 apps from the catalog, Proton tools, AppImages, Distrobox containers, and
-developer tools such as rustup, npm and Claude Code. It also checks for firmware
+developer tools such as Homebrew, rustup, npm and Claude Code. It also checks for firmware
 updates. Each step shows its progress, and one that fails doesn't stop the rest.
 The step that's running lists what it's updating, such as each Flatpak or app,
 with a bar for each download, and folds back to one line when it's done.

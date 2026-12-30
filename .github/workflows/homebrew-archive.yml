@@ -1,0 +1,68 @@
+name: homebrew archive
+# Make the Homebrew archive that recipes/common.yml puts into every image.
+#
+# This is rarely needed: Homebrew updates itself once it's on a computer, and a
+# new archive is a download of about 100 MB for everyone. To make one, change
+# TAG to the day's date and push the branch. The run's summary has the line for
+# recipes/common.yml. A tag that exists is never made again.
+on:
+  push:
+    paths:
+      - .github/workflows/homebrew-archive.yml
+      - .github/homebrew/**
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/monolithlinux/homebrew
+  TAG: "20261230"
+
+jobs:
+  archive:
+    name: Homebrew archive
+    if: github.repository == 'monolithlinux/monolith' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    concurrency: homebrew-archive
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "${{ github.actor }}" --password-stdin <<< "${TOKEN}"
+
+      - name: See whether this archive exists
+        id: look
+        run: |
+          if answer="$(docker manifest inspect "${IMAGE}:${TAG}" 2>&1)"; then
+            echo "${IMAGE}:${TAG} exists. Nothing to do."
+          elif grep -qiE 'manifest unknown|not found' <<< "${answer}"; then
+            echo "make=yes" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::error::Can't tell whether ${IMAGE}:${TAG} exists: ${answer}"
+            exit 1
+          fi
+
+      - name: Make it
+        if: steps.look.outputs.make == 'yes'
+        run: |
+          docker build --progress=plain --provenance=false --tag "${IMAGE}:${TAG}" \
+            --file .github/homebrew/Containerfile .github/homebrew
+
+      - name: Publish it
+        if: steps.look.outputs.make == 'yes'
+        run: |
+          # The registry sometimes doesn't know a file yet that it just took.
+          for try in 1 2 3; do
+            if docker push --quiet "${IMAGE}:${TAG}"; then break; fi
+            if [ "${try}" = 3 ]; then exit 1; fi
+            sleep 20
+          done
+          from="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${TAG}")"
+          echo "from: ${from}" | tee -a "${GITHUB_STEP_SUMMARY}"

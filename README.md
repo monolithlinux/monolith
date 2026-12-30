@@ -17,6 +17,7 @@ On top of Kinoite you get:
 - `monolith`, a small dashboard that installs and updates the apps Fedora doesn't
   ship, like the Epic Games Launcher, WowUp-CF, r2modman, Prism Launcher,
   Sunshine, Sidra, the Crafting Apps and coding agents
+- Homebrew for command-line tools, ready to use
 - OpenDeck for Stream Decks, Node.js 24, Wine and the Waywallen wallpaper plugin,
   already installed
 - daily automatic updates for the system and Flatpaks, and a weekly nudge to run
@@ -156,5 +157,5 @@ cosign verify --key cosign.pub ghcr.io/monolithlinux/<edition>
 
 - [Monolith Software guide](docs/software.md): every app in `monolith`, in detail
 - [What's built in](docs/desktop.md): the boot menu, the startup screen, the
-  terminal, OpenDeck, Node.js, Waywallen, the update reminder and Monolith News
+  terminal, OpenDeck, Node.js, Homebrew, Waywallen, the update reminder and Monolith News
 - [Report a problem](https://github.com/monolithlinux/monolith/issues)

@@ -34,6 +34,29 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-30-homebrew"
+date = 2026-12-30
+since = 2026-12-30T23:00:00Z
+title = "Homebrew is now included"
+category = "Monolith"
+body = """
+Monolith now comes with Homebrew, a package manager for command-line tools. It
+arrives with your next update and restart. After that, `brew install` followed
+by a name gets you a tool without a password or another restart.
+
+`monolith update` keeps what you install with it up to date. The tools that are
+part of Monolith stay the ones that run, even if Homebrew brings its own copy.
+
+If you had already installed Homebrew yourself, nothing changes and your
+packages stay. It works for one account, the first one made on the computer.
+"""
+note = "No brew command yet? Update Monolith and reboot first."
+links = [
+  { label = "Find a package", url = "https://formulae.brew.sh" },
+  { label = "Homebrew in Monolith", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#homebrew" },
+]
+
+[[announcements]]
 id = "2026-12-30-update-from-news"
 date = 2026-12-30
 title = "You can update Monolith from this window"
