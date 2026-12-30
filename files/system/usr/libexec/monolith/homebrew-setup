@@ -1,0 +1,58 @@
+#!/usr/bin/bash
+# Put Homebrew where it belongs, from the copy in the image.
+#
+# Homebrew's ready-made packages expect it in /home/linuxbrew/.linuxbrew, and
+# it updates itself there, so it can't live in the read-only /usr. This unpacks
+# the image's copy once. A Homebrew that is there already stays as it is, and
+# one that somebody deleted doesn't come back.
+#
+# Homebrew belongs to one account and refuses to run as root. That's the first
+# account on the computer. A new computer may not have one yet when this runs;
+# the first account made there gets the number 1000. If it turns out to have
+# another one, the next start hands Homebrew over.
+set -euo pipefail
+
+home="${MONOLITH_HOMEBREW_HOME:-/home/linuxbrew}"
+archive="${MONOLITH_HOMEBREW_ARCHIVE:-/usr/share/monolith/homebrew.tar.zst}"
+state="${MONOLITH_STATE:-/var/lib/monolith}"
+prefix="$home/.linuxbrew"
+marker="$state/homebrew-set-up"
+
+# The lowest user:group among the accounts people log in to.
+first_account() {
+    getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { print $3 ":" $4 }' |
+        sort -n | sed -n 1p
+}
+
+if [ -e "$marker" ]; then
+    [ -d "$prefix" ] || exit 0
+    owner="$(stat -c %u "$prefix")"
+    account="$(first_account)"
+    if [ -n "$account" ] && ! getent passwd "$owner" >/dev/null; then
+        echo "Homebrew belonged to user $owner, who doesn't exist. Giving it to ${account%:*}."
+        chown -hR "$account" "$prefix"
+    fi
+    exit 0
+fi
+
+if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+    echo "Homebrew is already in $prefix. Leaving it alone."
+else
+    account="$(first_account)"
+    mkdir -p "$home"
+    # Unpacked beside its place and then renamed, so a start that is cut short
+    # never leaves half a Homebrew.
+    rm -rf "$home"/.setup-*
+    stage="$(mktemp -d "$home/.setup-XXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
+    chmod 0755 "$stage"
+    # The archive holds home/linuxbrew/.linuxbrew.
+    tar --zstd -xf "$archive" -C "$stage" --strip-components=3 --no-same-owner
+    test -x "$stage/bin/brew"
+    chown -hR "${account:-1000:1000}" "$stage"
+    mv -T "$stage" "$prefix"
+    if command -v restorecon >/dev/null; then restorecon -RF "$home"; fi
+    echo "Homebrew is set up in $prefix."
+fi
+mkdir -p "$state"
+touch "$marker"

@@ -10,6 +10,7 @@ they update along with Monolith.
 - [Email](#email)
 - [OpenDeck](#opendeck)
 - [Node.js](#nodejs)
+- [Homebrew](#homebrew)
 - [Waywallen wallpapers](#waywallen-wallpapers)
 - [Update reminder](#update-reminder)
 - [Monolith News](#monolith-news)
@@ -201,6 +202,41 @@ account, in `~/.local` with their commands in `~/.local/bin`, so you don't need 
 administrator password, and `monolith update` keeps them updated. To put them
 somewhere else, set `prefix` in `~/.npmrc`. A Node.js from nvm, fnm or mise still
 comes first in your shell.
+
+## Homebrew
+
+[Homebrew](https://brew.sh) is a package manager for command-line tools. It
+installs into its own folder instead of the system, so you don't need an
+administrator password or a restart:
+
+```bash
+brew search ripgrep
+brew install ripgrep
+```
+
+You can look through everything it has at
+[formulae.brew.sh](https://formulae.brew.sh). For apps with a window, Flathub is
+still the better place to look.
+
+`monolith update` updates what you've installed with it. When a tool is also part
+of Monolith, such as `git`, the system's copy is the one that runs. To use
+Homebrew's instead, add an alias for it to your shell.
+
+Homebrew only works for one account, the first one made on the computer. If you
+had already installed it yourself in `/home/linuxbrew/.linuxbrew`, Monolith uses
+that one and doesn't change it.
+
+It sends anonymous usage statistics to its makers, and says so the first time.
+`brew analytics off` turns that off.
+
+To remove Homebrew and everything you installed with it, run
+`sudo rm -rf /home/linuxbrew/.linuxbrew`. It won't come back with an update. If
+you want it again later:
+
+```bash
+sudo rm /var/lib/monolith/homebrew-set-up
+sudo systemctl restart monolith-homebrew-setup.service
+```
 
 ## Waywallen wallpapers
 

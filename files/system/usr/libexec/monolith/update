@@ -1839,6 +1839,16 @@ def gh_commands(session):
 def brew_commands(session):
     fallback = HOMEBREW / "bin/brew"
     brew = session.which("brew") or (str(fallback) if os.access(fallback, os.X_OK) else None)
+    if brew == str(fallback):
+        # Every computer has this one. It's only a step for the account that
+        # owns it, once something is installed with it: brew install updates
+        # Homebrew itself.
+        try:
+            mine = HOMEBREW.stat().st_uid == os.getuid()
+        except OSError:
+            mine = False
+        if not mine or not (has_entries(HOMEBREW / "Cellar") or has_entries(HOMEBREW / "Caskroom")):
+            return None
     return [[brew, "update"], [brew, "upgrade"]] if brew else None
 
 

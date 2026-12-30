@@ -546,11 +546,38 @@ def homebrew_outside_path(w):
     # brew isn't always on PATH, so Homebrew's own place counts too.
     w.write(w.root / "linuxbrew/bin/brew", '#!/bin/bash\nprintf "%s\\n" "brew $*" >>"$CALLS"\n'
             'echo "Already up-to-date."\n', mode=0o755)
+    # Every computer has Homebrew, so with nothing installed it's no step.
+    (w.root / "linuxbrew/Cellar").mkdir()
+    code, out, _ = w.run()
+    expect("Homebrew" not in ran(out) and not any(c.startswith("brew") for c in w.calls()), "ran an empty Homebrew", out)
+    (w.root / "linuxbrew/Cellar/hello").mkdir()
     code, out, _ = w.run("--only", "brew")
     expect(code == 0 and ran(out) == ["Homebrew"], f"exit {code}, ran {ran(out)}", out)
     calls = w.calls()
     expect(calls[-2:] == ["brew update", "brew upgrade"], "brew didn't update and upgrade", "\n".join(calls))
     has(out, "Up to date")
+
+
+@test
+def homebrew_of_another_account(w):
+    # Homebrew belongs to one account; for the others it would only fail.
+    module = load_module(w.env())
+    prefix = w.root / "linuxbrew"
+    w.write(prefix / "bin/brew", "#!/bin/bash\n", mode=0o755)
+    (prefix / "Caskroom/font-hack").mkdir(parents=True)
+    module.HOMEBREW = prefix
+
+    class Session:
+        def which(self, name):
+            return str(prefix / "bin/brew")
+
+    expect(module.brew_commands(Session()), "the owner gets no Homebrew step")
+    getuid = os.getuid
+    os.getuid = lambda: getuid() + 1
+    try:
+        expect(module.brew_commands(Session()) is None, "another account gets a Homebrew step")
+    finally:
+        os.getuid = getuid
 
 
 @test

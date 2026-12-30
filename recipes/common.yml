@@ -255,6 +255,16 @@ modules:
     scripts:
       - install-opendeck.sh
 
+  # Homebrew, as one archive that monolith-homebrew-setup.service unpacks into
+  # /home/linuxbrew on a computer's first start. Our own, made by
+  # homebrew-archive.yml. Homebrew updates itself once it's unpacked, so this
+  # can stay at one build, and every new one is a 102 MB download for everyone.
+  # This one is 20261230, with Homebrew 7.0.24.
+  - type: copy
+    from: ghcr.io/monolithlinux/homebrew@sha256:52bc5d3583cb08a8714b5e06dfc929ad9362607f1ee2a5d4ae6628e56cb905b7
+    src: /homebrew.tar.zst
+    dest: /usr/share/monolith/homebrew.tar.zst
+
   - type: script
     scripts:
       - fix-protontricks-icon.sh
@@ -334,6 +344,8 @@ modules:
         - monolith-firstboot-label.service
         # Copies the boot menu's look to /boot, which isn't part of the image.
         - monolith-boot-menu.service
+        # Unpacks Homebrew into /home/linuxbrew once.
+        - monolith-homebrew-setup.service
         # scx_loader picks the default sched-ext scheduler at boot.
         - scx_loader.service
         # Socket-activated modular libvirt daemons.
@@ -499,6 +511,27 @@ modules:
         if grep -vx 'negativo17.org' <<<"$vendors"; then exit 1; fi
         grep -qx 'AutomaticUpdatePolicy=stage' /etc/rpm-ostreed.conf
         test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
+      - |
+        # Fail the build if Homebrew can't be set up or can't start. This
+        # unpacks it into a scratch folder the way a computer does, and runs
+        # it and the Ruby it brings as an ordinary user.
+        set -euxo pipefail
+        scratch="$(mktemp -d)"
+        chmod 0755 "$scratch"
+        MONOLITH_HOMEBREW_HOME="$scratch/linuxbrew" MONOLITH_STATE="$scratch/state" \
+          /usr/libexec/monolith/homebrew-setup
+        brew="$scratch/linuxbrew/.linuxbrew"
+        test "$(stat -c %u "$brew")" = 1000
+        for program in "$brew/bin/brew" "$brew/Homebrew/Library/Homebrew/vendor/portable-ruby/current/bin/ruby"; do
+          setpriv --reuid=1000 --regid=1000 --clear-groups env -i PATH=/usr/bin HOME="$scratch" "$program" --version
+        done
+        rm -rf "$scratch"
+        # What it needs to install packages, and to build one from source.
+        for command in curl file gcc git make ps zstd; do
+          command -v "$command" >/dev/null
+        done
+        systemd-analyze verify --man=no --recursive-errors=no /usr/lib/systemd/system/monolith-homebrew-setup.service
+        fish --no-execute /usr/share/fish/vendor_conf.d/monolith-homebrew.fish
       - |
         # Fail the build if Helium can't start or its launcher entry is
         # broken. Its RPM holds the one set of binaries Helium builds for

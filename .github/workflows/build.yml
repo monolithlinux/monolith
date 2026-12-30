@@ -51,6 +51,7 @@ jobs:
           PATH="$RUNNER_TEMP/bin:$PATH" tests/monolith-command.sh
           tests/monolith-system-commands.sh
           tests/monolith-boot-menu.sh
+          PATH="$RUNNER_TEMP/bin:$PATH" tests/homebrew.sh
           tests/monolith-pr.sh
           PATH="$RUNNER_TEMP/bin:$PATH" tests/monolith-greeting.sh
           tests/monolith-catalog-look.sh
