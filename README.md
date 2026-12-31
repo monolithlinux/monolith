@@ -63,9 +63,9 @@ have it, but many Celerons and Pentiums don't.
    ```
 
 `latest` always points to the newest build for the Fedora version Monolith is on.
-A build becomes `latest` once its tests have passed and it is signed. The
-`candidate` tags in the registry are builds that haven't got that far, so don't
-switch to those.
+A build becomes `latest` once its tests have passed, it is signed and it has
+reached its login screen in a virtual machine. The `candidate` tags in the
+registry are builds that haven't got that far, so don't switch to those.
 
 ## First steps
 

@@ -6,11 +6,12 @@ signs it afterwards. So `latest` could point at a build whose script tests had
 failed, or at one that was never signed and that no Monolith computer accepts.
 
 A build of main is now pushed under candidate tags only, and the Publish job
-gives it the public tags once the tests and the build have passed:
+gives it the public tags once the tests have passed and the build came up in a
+VM (boot-check.sh):
 
-    image-tags.py hold RECIPE                before the build
-    image-tags.py pushed DIGESTFILE EDITION  after the build
-    image-tags.py publish EDITION DIGEST     in the Publish job
+    image-tags.py hold RECIPE                    before the build
+    image-tags.py pushed DIGESTFILE EDITION      after the build
+    image-tags.py publish EDITION DIGEST BOOTED  in the Publish job
 
 hold adds `alt-tags: [candidate]` to the recipe in the runner's checkout, which
 makes BlueBuild push `candidate`, `candidate-45`, `20261112-candidate-45` and
@@ -26,8 +27,9 @@ it moves anything it asks skopeo's image proxy, the program rpm-ostree pulls
 through, whether a Monolith computer would accept the image under the
 signature rule the image ships. The tags are added to the digest that was
 signed, so the signature stays good. It moves nothing when the image is
-refused, when it isn't the one this commit's build pushed, or when a newer
-build is already published.
+refused, when it isn't the one this commit's build pushed, when a newer build
+is already published, or when BOOTED, the digest the Boot job started, is
+another one or empty.
 """
 
 import argparse
@@ -265,7 +267,7 @@ def pushed(digestfile, edition):
     print(f"{edition}: BlueBuild pushed {image} as {digest}.")
 
 
-def publish(edition, digest):
+def publish(edition, digest, booted):
     """Check the image this run built for EDITION and give it the public tags."""
     if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or os.environ.get("GITHUB_REF") != MAIN:
         raise Problem(f"Only builds of main are published. This is {os.environ.get('GITHUB_EVENT_NAME')} "
@@ -309,6 +311,9 @@ def publish(edition, digest):
             print(f"{repository} has no latest yet.")
         elif built(about(f"{repository}@{latest}"), f"{repository}:latest") > built(info, candidate):
             raise Problem(f"{repository}:latest is a newer build than {candidate}. Nothing was changed.")
+        if booted != digest:
+            raise Problem(f"The build of {edition} didn't come up in the VM; its Boot job says why. "
+                          f"{repository}:latest stays where it is.")
 
         day = today()
         tags = [f"{commit[:7]}-{fedora}", f"{day}-{fedora}", day, fedora, "latest"]
@@ -342,6 +347,7 @@ def main(argv=None):
     command = commands.add_parser("publish", help="check an image and give it the public tags")
     command.add_argument("edition")
     command.add_argument("digest")
+    command.add_argument("booted", help="the digest that came up in the VM; empty when none did")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "hold":
@@ -349,7 +355,7 @@ def main(argv=None):
         elif arguments.command == "pushed":
             pushed(arguments.digestfile, arguments.edition)
         else:
-            publish(arguments.edition, arguments.digest)
+            publish(arguments.edition, arguments.digest, arguments.booted)
     except Problem as problem:
         # GitHub shows an ::error:: line on the run's front page.
         print(f"::error::{problem}" if os.environ.get("GITHUB_ACTIONS") else f"image-tags.py: {problem}", flush=True)
