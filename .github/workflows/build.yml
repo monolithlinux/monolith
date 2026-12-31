@@ -17,7 +17,9 @@ on:
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
-  cancel-in-progress: true
+  # GitHub starts the nightly hours late. It waits for a build that's already
+  # running, and then mostly finds that nothing has changed.
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 jobs:
   test:
     name: Test scripts

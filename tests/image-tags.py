@@ -839,6 +839,13 @@ class Workflow(unittest.TestCase):
         for name in ("bluebuild", "publish", "deltas"):
             self.assertIn("      packages: write", job(name))
 
+    def test_a_late_nightly_waits_for_the_build_that_is_running(self):
+        text = WORKFLOW.read_text()
+        # One group for every run on main, so two builds never publish at the same time.
+        self.assertIn("\n  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}\n", text)
+        self.assertEqual(text.count("cancel-in-progress:"), 1)
+        self.assertIn("\n  cancel-in-progress: ${{ github.event_name != 'schedule' }}\n", text)
+
     def test_the_release_notes_wait_for_a_published_build(self):
         release = job("generate-release")
         self.assertIn("    needs: publish", release)
