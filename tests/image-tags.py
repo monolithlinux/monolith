@@ -402,9 +402,10 @@ class Publish(unittest.TestCase):
             self.registry.tag(tag, digest)
         return digest
 
-    def publish(self, digest, edition="kde", **environment):
+    def publish(self, digest, edition="kde", booted=None, **environment):
+        """Publish a build. BOOTED is what came up in the VM: this build, unless a test says otherwise."""
         self.before = self.registry.tags()
-        return self.registry.run("publish", edition, digest, **environment)
+        return self.registry.run("publish", edition, digest, digest if booted is None else booted, **environment)
 
     def assert_nothing_moved(self):
         self.assertEqual(self.registry.tags(), self.before)
@@ -481,6 +482,17 @@ class Publish(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("cryptographic signature verification failed", printed)
         self.assert_nothing_moved()
+
+    def test_a_build_that_did_not_come_up_is_not_published(self):
+        digest = self.build()
+        for booted in ("", self.old):
+            with self.subTest(booted=booted):
+                code, printed = self.publish(digest, booted=booted)
+                self.assertEqual(code, 1)
+                self.assertIn("The build of kde didn't come up in the VM", printed)
+                self.assertIn(f"{KDE}:latest stays where it is", printed)
+                self.assert_nothing_moved()
+                self.assertEqual(self.registry.calls("copy"), [])
 
     def test_an_edition_whose_build_did_not_finish_has_nothing_to_publish(self):
         code, printed = self.publish("")
@@ -585,6 +597,16 @@ class Publish(unittest.TestCase):
         self.assertIn("Nothing to do", printed)
         self.assert_nothing_moved()
         self.assertEqual(self.registry.calls("copy"), [])
+
+    def test_a_rerun_for_another_edition_leaves_a_published_one_alone(self):
+        # GitHub runs every Publish job again after a failed start was run again, and may not hand on what the
+        # other editions' starts said the first time.
+        digest = self.build()
+        self.registry.tag("latest", digest)
+        code, printed = self.publish(digest, booted="", GITHUB_RUN_ATTEMPT="2")
+        self.assertEqual(code, 0)
+        self.assertIn("is already this build", printed)
+        self.assert_nothing_moved()
 
     def test_a_copy_that_keeps_failing_leaves_latest_alone(self):
         digest = self.build()
@@ -773,9 +795,32 @@ class Workflow(unittest.TestCase):
         self.assertIn('        run: python3 .github/workflows/image-tags.py pushed "${RUNNER_TEMP}/pushed.json" '
                       '"${{ matrix.edition }}"', noted)
 
+    def test_every_build_is_started_in_a_vm(self):
+        boot = job("boot")
+        self.assertIn("    needs: [check, bluebuild]", boot)
+        start = boot.index("    if: >-")
+        condition = " ".join(line.strip() for line in boot[start + 1:start + 3])
+        # Pull requests too, and the editions that were built when another one's build failed.
+        self.assertEqual(condition, "${{ !cancelled() && needs.check.result == 'success' "
+                                    "&& (needs.bluebuild.result == 'success' || needs.bluebuild.result == 'failure') }}")
+        self.assertTrue(boot[start + 3].startswith("    runs-on:"))
+        outputs = boot[boot.index("    outputs:") + 1:boot.index("    strategy:")]
+        self.assertEqual([line.strip() for line in outputs],
+                         [f"{edition}: ${{{{ steps.boot.outputs.{edition} }}}}" for edition in editions()])
+        self.assertIn("      fail-fast: false", boot)
+        self.assertIn("        include: ${{ fromJSON(needs.check.outputs.editions) }}", boot)
+        run = step(boot, "Start the build in a VM")
+        self.assertIn("        id: boot", run)
+        self.assertNotIn("continue-on-error", "\n".join(boot))
+        self.assertIn("          DIGEST: ${{ needs.bluebuild.outputs[matrix.edition] }}", run)
+        self.assertIn('        run: .github/workflows/boot-check.sh "${{ matrix.edition }}" "${DIGEST}"', run)
+        # It runs what was just built, so it gets nothing to write with and no secret.
+        self.assertEqual(boot[boot.index("    permissions:") + 1].strip(), "contents: read")
+        self.assertNotIn("secrets.", "\n".join(boot))
+
     def test_only_a_tested_build_of_main_is_published(self):
         publish = job("publish")
-        self.assertIn("    needs: [test, check, bluebuild]", publish)
+        self.assertIn("    needs: [test, check, bluebuild, boot]", publish)
         start = publish.index("    if: >-")
         condition = " ".join(line.strip() for line in publish[start + 1:start + 4])
         self.assertEqual(condition, "${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' "
@@ -783,8 +828,10 @@ class Workflow(unittest.TestCase):
                                     "&& (needs.bluebuild.result == 'success' || needs.bluebuild.result == 'failure') }}")
         self.assertTrue(publish[start + 4].startswith("    runs-on:"))
         script_lines = step_script(publish, "Check the build and move the public tags to it")
-        self.assertIn('python3 .github/workflows/image-tags.py publish "${{ matrix.edition }}" "${DIGEST}"', script_lines)
+        self.assertIn('python3 .github/workflows/image-tags.py publish "${{ matrix.edition }}" "${DIGEST}" "${BOOTED}"',
+                      script_lines)
         self.assertIn("          DIGEST: ${{ needs.bluebuild.outputs[matrix.edition] }}", publish)
+        self.assertIn("          BOOTED: ${{ needs.boot.outputs[matrix.edition] }}", publish)
 
     def test_only_these_jobs_may_write_to_the_registry(self):
         text = WORKFLOW.read_text()
@@ -800,16 +847,18 @@ class Workflow(unittest.TestCase):
     def test_the_tests_run_these_tests(self):
         self.assertIn("        run: python3 tests/image-tags.py", job("test"))
 
-    def result(self, test="success", check="success", build="success", publish="success", on_main="true"):
-        """Run the Build result step. Returns its exit code."""
+    def result(self, test="success", check="success", build="success", boot=None, publish="success", on_main="true"):
+        """Run the Build result step. Returns its exit code. The starts end like the builds unless BOOT says otherwise."""
         lines = job("build-result")
-        self.assertIn("    needs: [test, check, bluebuild, publish]", lines)
+        self.assertIn("    needs: [test, check, bluebuild, boot, publish]", lines)
         self.assertIn("    if: always()", lines)
+        self.assertIn("          BOOT: ${{ needs.boot.result }}", lines)
         self.assertIn("          PUBLISH: ${{ needs.publish.result }}", lines)
         self.assertIn("          ON_MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}", lines)
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "step.sh").write_text(step_script(lines, "Fail unless the tests, check, and every edition build passed"))
-            environment = {"PATH": "", "TEST": test, "CHECK": check, "BUILD": build, "PUBLISH": publish, "ON_MAIN": on_main}
+            Path(folder, "step.sh").write_text(step_script(lines, "Fail unless the tests, the check, every build and every start passed"))
+            environment = {"PATH": "", "TEST": test, "CHECK": check, "BUILD": build, "BOOT": boot or build,
+                           "PUBLISH": publish, "ON_MAIN": on_main}
             # The shell GitHub runs a step's script with.
             return subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-e", "-o", "pipefail", "step.sh"],
                                   cwd=folder, env=environment, capture_output=True, text=True).returncode
@@ -821,6 +870,13 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.result(build="skipped", publish="skipped", on_main="false"), 0)
         # A night on which nothing had changed: no build, nothing to publish.
         self.assertEqual(self.result(build="skipped", publish="skipped"), 0)
+
+    def test_build_result_fails_when_a_build_did_not_come_up(self):
+        for boot in ("failure", "cancelled", "skipped"):
+            for on_main in ("true", "false"):
+                with self.subTest(boot=boot, on_main=on_main):
+                    self.assertEqual(self.result(boot=boot, publish="success" if on_main == "true" else "skipped",
+                                                 on_main=on_main), 1)
 
     def test_build_result_fails_when_a_passed_build_of_main_was_not_published(self):
         for publish in ("skipped", "failure", "cancelled"):
