@@ -34,6 +34,37 @@
 #   files/system/usr/bin/monolith-news --preview news/announcements.toml
 
 [[announcements]]
+id = "2026-12-31-netbird"
+date = 2026-12-31
+since = 2026-12-31T21:15:00Z
+title = "NetBird replaces Tailscale"
+category = "Monolith"
+body = """
+Monolith now comes with NetBird instead of Tailscale. It does the same job: it
+puts your computers on one private network, so you can reach them from
+anywhere. It arrives with your next update and restart. After that, run
+`netbird up` to connect.
+
+NetBird signs a computer out after 24 hours, unless you turn that off in its
+dashboard. Do that for a computer you want to reach while you're away. The
+guide below says how.
+
+If you use Tailscale, this computer leaves your tailnet at that restart. You
+can keep using it by installing it yourself; the guide below has the commands.
+If Tailscale is the only way you reach a computer, don't restart it until you
+can sit down at it.
+
+Monolith doesn't come with both, because Tailscale blocks NetBird's traffic
+while it's connected. If you use neither, there's nothing to do. NetBird leaves
+your network alone until you sign in.
+"""
+note = "No netbird command yet? Update Monolith and reboot first."
+links = [
+  { label = "Keep Tailscale", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#keeping-tailscale" },
+  { label = "NetBird in Monolith", url = "https://github.com/monolithlinux/monolith/blob/main/docs/desktop.md#netbird" },
+]
+
+[[announcements]]
 id = "2026-12-31-terminal-colors"
 date = 2026-12-31
 since = 2026-12-31T19:00:00Z
