@@ -105,17 +105,29 @@ it needs Konsole. `coredumpctl list` still shows programs that crashed.
 
 ### Themes
 
-Ghostty comes with 554 themes: the full Tinted Terminal catalog, including 19
-Gruvbox variants, and the four official Catppuccin themes. Terra's Ghostty package
-leaves out the upstream theme collection, so Monolith adds these catalogs, along
-with their MIT licenses.
+The terminal starts in Monolith's own colors, a dark theme with the greys and the
+amber of Monolith News. The theme is called `Monolith`.
 
-Browse and preview them with `ghostty +list-themes`. To use one, add a line like
-this to your Ghostty configuration, then reload with Ctrl+Shift+Comma:
+Before that, the default was Gruvbox. If you never changed your Ghostty settings,
+an update switched them to the new theme. If you did, Monolith left them alone. To
+switch yourself, open `~/.config/ghostty/config.ghostty`, change the `theme` line to
+this and reload with Ctrl+Shift+Comma:
 
 ```
-theme = base16-gruvbox-dark-medium
+theme = Monolith
 ```
+
+Older builds don't have this theme. If you go back to one, Ghostty shows an error
+when it opens, because it can't find the theme. Press **Ignore** and it works, in
+Ghostty's own colors.
+
+Ghostty comes with 555 themes: Monolith's own, the full Tinted Terminal catalog,
+including 19 Gruvbox variants, and the four official Catppuccin themes. Terra's
+Ghostty package leaves out the upstream theme collection, so Monolith adds these
+catalogs, along with their MIT licenses.
+
+Browse and preview them with `ghostty +list-themes`. To use one, put its name in the
+`theme` line. `theme = base16-gruvbox-dark-medium` brings Gruvbox back.
 
 Want Ghostty's own original collection, with names like `Gruvbox Dark`? Install
 [Ghostty Themes](software.md#ghostty-themes) from `monolith`.
@@ -319,7 +331,8 @@ kernel, the `monolith` command, updates, the boot menu, the startup screen,
 OpenDeck, Node.js and Monolith News are the same as on KDE. What's different:
 
 - The terminal is COSMIC Terminal, set up to start Fish with the JetBrains Mono
-  Nerd Font and Gruvbox Dark, like Ghostty on KDE. Ghostty and its themes aren't
+  Nerd Font and Monolith's colors, like Ghostty on KDE. Gruvbox Dark Medium is in
+  its settings too, as another color scheme. Ghostty and its themes aren't
   installed, so `monolith` doesn't list Ghostty Themes there.
 - COSMIC Terminal leaves thin gaps between block characters, so Monolith's logo
   and the pictures in `monolith update` are drawn from whole cells there. They

@@ -389,7 +389,7 @@ sources until you run `flatpak remote-delete --user fluxer`.
 
 ### Ghostty Themes
 
-Monolith already includes 554 Ghostty themes (see
+Monolith already includes 555 Ghostty themes (see
 [the terminal](desktop.md#themes)). **Appearance → Ghostty Themes**, or
 `monolith install ghostty-themes`, adds the original collection that came with
 Ghostty 1.3.1: Ghostty's official 463-theme bundle, including names such as

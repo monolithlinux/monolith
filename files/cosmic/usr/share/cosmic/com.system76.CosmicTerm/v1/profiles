@@ -2,7 +2,7 @@
     1: (
         name: "Monolith",
         command: "/usr/bin/fish",
-        syntax_theme_dark: "Gruvbox Dark Medium",
+        syntax_theme_dark: "Monolith",
         syntax_theme_light: "COSMIC Light",
         tab_title: "",
         working_directory: "",

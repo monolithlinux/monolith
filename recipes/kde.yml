@@ -133,7 +133,8 @@ modules:
         ghostty.real +validate-config --config-file=/usr/share/monolith/ghostty/config
         # Fail the image build if the catalog is missing, incomplete, or invalid.
         theme_list="$(ghostty.real +list-themes --plain)"
-        test "$(printf '%s\n' "$theme_list" | wc -l)" -ge 554
+        test "$(printf '%s\n' "$theme_list" | wc -l)" -ge 555
+        grep -Fx 'Monolith (resources)' <<<"$theme_list"
         grep -F 'Catppuccin Frappe' <<<"$theme_list"
         grep -F 'base16-gruvbox-dark-medium' <<<"$theme_list"
         for theme in /usr/share/ghostty/themes/*; do
