@@ -108,14 +108,18 @@ it needs Konsole. `coredumpctl list` still shows programs that crashed.
 The terminal starts in Monolith's own colors, a dark theme with the greys and the
 amber of Monolith News. The theme is called `Monolith`.
 
-Updates don't touch your Ghostty settings. If you opened Ghostty before Monolith had
-this theme, you still have Gruvbox, the default until then. To switch, open
-`~/.config/ghostty/config.ghostty`, change the `theme` line to this and reload with
-Ctrl+Shift+Comma:
+Before that, the default was Gruvbox. If you never changed your Ghostty settings,
+an update switched them to the new theme. If you did, Monolith left them alone. To
+switch yourself, open `~/.config/ghostty/config.ghostty`, change the `theme` line to
+this and reload with Ctrl+Shift+Comma:
 
 ```
 theme = Monolith
 ```
+
+Older builds don't have this theme. If you go back to one, Ghostty shows an error
+when it opens, because it can't find the theme. Press **Ignore** and it works, in
+Ghostty's own colors.
 
 Ghostty comes with 555 themes: Monolith's own, the full Tinted Terminal catalog,
 including 19 Gruvbox variants, and the four official Catppuccin themes. Terra's

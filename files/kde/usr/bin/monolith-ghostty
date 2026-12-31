@@ -31,6 +31,39 @@ if ! has_config; then
     )
 fi
 
+# Monolith's own colors replaced Gruvbox as the default. Settings that are still
+# exactly what an earlier launcher wrote get the new file; anything else belongs
+# to the user. Look only once, so an old copy somebody puts back later stays.
+switch_unchanged_settings() (
+    marker="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/ghostty-colors-v1"
+    [[ ! -e "$marker" ]] || exit 0
+
+    # A link, a write-protected file or a second settings file is somebody's
+    # own setup.
+    settings="$config_dir/config.ghostty"
+    checksum=
+    if [[ -f "$settings" && ! -L "$settings" && -w "$settings" &&
+          ! -e "$config_dir/config" && ! -L "$config_dir/config" ]]; then
+        checksum="$(sha256sum < "$settings")" || exit 1
+    fi
+
+    umask 077
+    case "${checksum%% *}" in
+        # The settings from September 14, 2026, and the ones from the next day on.
+        83a36705be51427e5ac4c6c15efc7b1b33cf5a20ade0883f91787d7797dc8ce9 | \
+        41ca6281fd535e0c45b6008b5f21fce59a33e91810fd445b017cb6263f3ef241)
+            temporary_config="$(mktemp -- "$config_dir/.monolith-config.XXXXXX")" || exit 1
+            trap 'rm -f -- "$temporary_config"' EXIT
+            cat /usr/share/monolith/ghostty/config > "$temporary_config" || exit 1
+            mv -fT -- "$temporary_config" "$settings" || exit 1
+            ;;
+    esac
+    mkdir -p -- "${marker%/*}" && : > "$marker"
+)
+
+# Whatever goes wrong there must never prevent opening the terminal.
+switch_unchanged_settings 2>/dev/null || true
+
 # KDE remembers window dimensions through a per-user KWin rule. Failure to
 # initialize it must never prevent opening the terminal.
 if [[ -x /usr/bin/monolith-ghostty-window-size ]]; then

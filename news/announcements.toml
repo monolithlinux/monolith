@@ -36,6 +36,7 @@
 [[announcements]]
 id = "2026-12-31-terminal-colors"
 date = 2026-12-31
+since = 2026-12-31T19:00:00Z
 title = "The terminal has new default colors"
 category = "Monolith"
 body = """
@@ -43,12 +44,16 @@ Monolith's terminal now has a color theme of its own, with the dark greys and
 the amber of this window. Grey text, such as the command that Fish suggests while
 you type, is much easier to read than before.
 
-On KDE, Ghostty keeps the theme you have, because its settings are yours. To
-switch, open `~/.config/ghostty/config.ghostty`, change the `theme` line to
+On KDE you get the new colors with your next update if you've never changed
+Ghostty's settings. If you have, they stay exactly as they are. To switch anyway,
+open `~/.config/ghostty/config.ghostty`, change the `theme` line to
 `theme = Monolith` and press Ctrl+Shift+Comma.
 
-On COSMIC the terminal changes with your next update, unless you picked colors
-yourself. If you'd rather keep Gruvbox, it's still in the terminal's settings.
+On COSMIC the terminal changes with your next update, unless you've edited its
+profile or picked colors yourself.
+
+Want Gruvbox back? On KDE, set that line to `theme = base16-gruvbox-dark-medium`.
+On COSMIC, pick Gruvbox Dark Medium in the terminal's settings.
 """
 note = "Ghostty can't find the theme? Update Monolith and reboot first."
 links = [
