@@ -1033,7 +1033,7 @@ MAJOR = (("Kernel", ("kernel-cachyos", "kernel-cachyos-lto", "kernel-core", "ker
          ("COSMIC", ("cosmic-session",)), ("systemd", ("systemd",)), ("Brave", ("brave-origin-nightly",)),
          ("Helium", ("helium-bin",)),
          ("Steam", ("steam",)), ("Gamescope", ("gamescope",)), ("GameMode", ("gamemode",)),
-         ("MangoHud", ("mangohud",)), ("Tailscale", ("tailscale",)), ("Fish", ("fish",)))
+         ("MangoHud", ("mangohud",)), ("NetBird", ("netbird",)), ("Fish", ("fish",)))
 
 
 def parse_diff(lines):

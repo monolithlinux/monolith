@@ -102,7 +102,6 @@ modules:
       files:
         - https://brave-browser-rpm-nightly.s3.brave.com/brave-browser-nightly.repo
         - https://negativo17.org/repos/fedora-steam.repo
-        - https://pkgs.tailscale.com/stable/fedora/tailscale.repo
         - https://cli.github.com/packages/rpm/gh-cli.repo
       # Helium publishes its Fedora packages in its own COPR, signed with
       # that COPR's key.
@@ -111,7 +110,6 @@ modules:
       keys:
         - https://brave-browser-rpm-nightly.s3.brave.com/brave-core-nightly.asc
         - https://negativo17.org/repos/RPM-GPG-KEY-slaanesh
-        - https://pkgs.tailscale.com/stable/fedora/repo.gpg
         - https://cli.github.com/packages/githubcli-archive-keyring.asc
     install:
       packages:
@@ -139,8 +137,6 @@ modules:
         # Monolith News typefaces.
         - ibm-plex-sans-fonts
         - ibm-plex-mono-fonts
-        # Tailscale's official stable RPM
-        - tailscale
         # Steam/controller support
         - steam-devices
         # Gaming tools
@@ -234,6 +230,32 @@ modules:
       install-weak-deps: false
       packages:
         - flectar-mail
+
+  # NetBird, a private network between someone's own computers, from NetBird's
+  # own signed repository. It took Tailscale's place. Don't ship both: they
+  # give out addresses from the same range unless someone changes that, and
+  # Tailscale drops every packet from that range that isn't its own, so
+  # NetBird stops working once both are connected.
+  #
+  # The RPM has no unit. Its install script has NetBird write one to
+  # /etc/systemd/system and start it. Without a running systemd that fails,
+  # and dnf then fails the whole install. SYSTEMD_OFFLINE tells systemctl it
+  # is in a build: it enables the unit and skips the rest.
+  #
+  # No weak dependencies: it recommends netbird-selinux, a policy that
+  # confines the service and was first released in December 2026.
+  - type: dnf
+    env:
+      SYSTEMD_OFFLINE: "1"
+    repos:
+      files:
+        - netbird.repo
+      keys:
+        - https://pkgs.netbird.io/yum/repodata/repomd.xml.key
+    install:
+      install-weak-deps: false
+      packages:
+        - netbird
 
   # Node.js 24 LTS and npm, for Node-based tools and OpenDeck's Stream Deck
   # plugins. The -bin packages provide the plain node and npm commands, and
@@ -340,7 +362,7 @@ modules:
   - type: systemd
     system:
       enabled:
-        - tailscaled.service
+        - netbird.service
         - monolith-firstboot-label.service
         # Copies the boot menu's look to /boot, which isn't part of the image.
         - monolith-boot-menu.service
@@ -560,6 +582,24 @@ modules:
         grep -Fx "x-scheme-handler/mailto=${entry##*/}" /etc/xdg/mimeapps.list
         # The keyring it recommends stays out; see where it's installed.
         if rpm -q gnome-keyring; then exit 1; fi
+      - |
+        # Fail the build if NetBird's service can't start on a computer. The
+        # unit isn't in the RPM, so look at what its install script made. The
+        # first line it prints says which NetBird a build has.
+        set -euxo pipefail
+        netbird version
+        unit=/etc/systemd/system/netbird.service
+        systemd-analyze verify --man=no --recursive-errors=no "$unit"
+        test "$(systemctl is-enabled netbird.service)" = enabled
+        # It doesn't start without the folders its output goes to. /var isn't
+        # part of the image, so our tmpfiles.d entry has to make each of them.
+        folders="$(sed -n -E 's/^Standard(Output|Error)=(file|append|truncate):(.*)\/[^/]*$/\3/p' "$unit" | sort -u)"
+        for folder in $folders; do
+          grep "^d $folder " /usr/lib/tmpfiles.d/monolith-netbird.conf
+        done
+        # Why these two stay out is where NetBird is installed.
+        if command -v tailscale; then exit 1; fi
+        if rpm -q netbird-selinux; then exit 1; fi
       - |
         # Install Pure system-wide without a runtime plugin manager.
         set -euxo pipefail

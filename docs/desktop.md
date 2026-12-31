@@ -11,6 +11,7 @@ they update along with Monolith.
 - [OpenDeck](#opendeck)
 - [Node.js](#nodejs)
 - [Homebrew](#homebrew)
+- [NetBird](#netbird)
 - [Waywallen wallpapers](#waywallen-wallpapers)
 - [Update reminder](#update-reminder)
 - [Monolith News](#monolith-news)
@@ -249,6 +250,56 @@ you want it again later:
 sudo rm /var/lib/monolith/homebrew-set-up
 sudo systemctl restart monolith-homebrew-setup.service
 ```
+
+## NetBird
+
+[NetBird](https://netbird.io) puts your computers on one private network, so you
+can reach them from anywhere. You need an account with NetBird, or a NetBird
+server of your own. To connect this computer, run:
+
+```bash
+netbird up
+```
+
+It opens your browser so you can sign in. For a server of your own, add its
+address: `netbird up --management-url https://netbird.example.com`. After that,
+the computer connects by itself when it starts. `netbird status` shows whether
+it's connected, and `netbird down` disconnects it.
+
+Unless you change it, NetBird signs a computer out after 24 hours, and you have
+to run `netbird up` on it again. If you want to reach a computer while you're
+away, turn that off first: in NetBird's dashboard, open **Peers**, pick the
+computer and switch off **Session Expiration**. NetBird has
+[a guide for it](https://docs.netbird.io/manage/settings/enforce-periodic-user-authentication).
+
+NetBird leaves your network alone until you sign in. New versions arrive with
+Monolith updates. Only the command is included, not NetBird's desktop app.
+
+### Keeping Tailscale
+
+Monolith used to come with Tailscale. The update that brings NetBird takes it
+out, so the computer leaves your tailnet when it restarts. If you'd rather stay
+with Tailscale, install it yourself after that restart:
+
+```bash
+sudo curl -o /etc/yum.repos.d/tailscale.repo https://pkgs.tailscale.com/stable/fedora/tailscale.repo
+rpm-ostree install tailscale
+systemctl reboot
+```
+
+Then turn it on:
+
+```bash
+sudo systemctl enable --now tailscaled
+```
+
+Your sign-in stays on the computer, so you shouldn't need to log in again. If
+Tailscale is the only way you reach a computer, don't restart it into the update
+until you can sit down at it.
+
+Use only one of the two at a time. Both give your computers addresses from the
+same range, and Tailscale blocks everything in that range that isn't its own. So
+NetBird stops working while Tailscale is connected.
 
 ## Waywallen wallpapers
 

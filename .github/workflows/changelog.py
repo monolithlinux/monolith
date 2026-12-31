@@ -21,7 +21,7 @@ MAJOR_PACKAGES = [
     ("GameMode", "gamemode"),
     ("MangoHud", "mangohud"),
     ("Mesa Vulkan", "mesa-vulkan-drivers"),
-    ("Tailscale", "tailscale"),
+    ("NetBird", "netbird"),
     ("Fish", "fish"),
 ]
 
