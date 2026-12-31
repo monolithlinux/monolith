@@ -1,0 +1,29 @@
+# Monolith's own colors. The greys, the text and the amber are the ones Monolith
+# News has. The rest is tuned to go with them and to be easy to read: apart from
+# black, every color has a contrast of at least 4.5 to 1 on the background.
+#
+# The COSMIC editions carry the same colors in
+# files/cosmic/usr/share/cosmic/com.system76.CosmicTerm/v1/color_schemes_dark.
+# tests/cosmic-terminal.py checks the contrast and that the two files agree.
+palette = 0=#24282d
+palette = 1=#e66e6a
+palette = 2=#89cd9b
+palette = 3=#e8a33d
+palette = 4=#7098c9
+palette = 5=#bc91d0
+palette = 6=#76c6d2
+palette = 7=#e6e4df
+palette = 8=#7d828b
+palette = 9=#f59690
+palette = 10=#a6e4b6
+palette = 11=#f0b65c
+palette = 12=#86acdb
+palette = 13=#d4afe5
+palette = 14=#9adee9
+palette = 15=#ffffff
+background = #16181b
+foreground = #e6e4df
+cursor-color = #e6e4df
+cursor-text = #16181b
+selection-background = #33373e
+selection-foreground = #ffffff
